@@ -1,5 +1,6 @@
 //! The session's pixels as the image a layer shows.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
@@ -128,13 +129,15 @@ impl Surfaces {
     }
 }
 
-// A surface of `width` × `height` premultiplied BGRA pixels, rows unpadded as a canvas holds
-// them, tagged sRGB as the frame's image was.
+// A surface of `width` × `height` premultiplied BGRA pixels, tagged sRGB as the frame's image
+// was. Its rows start where IOSurface aligns them, which pads them where `width` × 4 bytes is
+// not a multiple of that alignment: one asked for with unaligned rows shows wrong.
 fn surface(width: u32, height: u32) -> Option<CFRetained<IOSurfaceRef>> {
-    let surface = bgra(width, height, width * 4)?;
-    if !unpadded(&surface) {
-        return None;
-    }
+    // SAFETY: a constant string IOSurface defines
+    let key = unsafe { kIOSurfaceBytesPerRow };
+    let row = IOSurfaceRef::align_property(key, usize::try_from(width.checked_mul(4)?).ok()?);
+    let surface = bgra(width, height, u32::try_from(row).ok()?)?;
+    stride(&surface)?;
     let space = srgb()?.property_list()?;
     // SAFETY: the color space key with a color space's property list, as IOSurface takes it
     unsafe { surface.set_value(kIOSurfaceColorSpace, &space) };
@@ -166,62 +169,147 @@ fn bgra(width: u32, height: u32, row: u32) -> Option<CFRetained<IOSurfaceRef>> {
     unsafe { IOSurfaceRef::new(properties.as_opaque()) }
 }
 
-// Whether `surface` holds 4-byte pixels in rows with no bytes between them, as a canvas does.
-fn unpadded(surface: &IOSurfaceRef) -> bool {
-    surface.bytes_per_element() == 4 && surface.bytes_per_row() == surface.width() * 4
+// The words from the start of one of `surface`'s rows to the next, where it holds 4-byte
+// pixels in rows at least its width long, all within its memory and a slice's bounds.
+fn stride(surface: &IOSurfaceRef) -> Option<usize> {
+    let (width, height, row) = (surface.width(), surface.height(), surface.bytes_per_row());
+    let bytes = row
+        .checked_mul(height)
+        .filter(|&b| isize::try_from(b).is_ok())?;
+    let fits = surface.bytes_per_element() == 4
+        && width > 0
+        && height > 0
+        && row.is_multiple_of(4)
+        && row / 4 >= width
+        && surface.alloc_size() >= bytes;
+    fits.then_some(row / 4)
 }
 
-/// Draws into `surface`'s pixels through `draw`, locked for it, and says whether it did:
-/// not where its rows are padded or it cannot be locked, which leaves it as it was.
+// The start of `surface`'s memory as words, where it is aligned for them.
+fn base(surface: &IOSurfaceRef) -> Option<*mut u32> {
+    let base = surface.base_address().as_ptr().cast::<u32>();
+    base.is_aligned().then_some(base)
+}
+
+// A surface locked for the CPU, unlocked when this goes, by a panic too.
+struct Locked<'a> {
+    surface: &'a IOSurfaceRef,
+    options: IOSurfaceLockOptions,
+}
+
+impl<'a> Locked<'a> {
+    fn new(surface: &'a IOSurfaceRef, options: IOSurfaceLockOptions) -> Option<Self> {
+        // SAFETY: no seed asked for
+        let locked = unsafe { surface.lock(options, std::ptr::null_mut()) } == 0;
+        // a guard made eagerly would unlock, on its drop, a lock that failed
+        if locked {
+            Some(Locked { surface, options })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        // SAFETY: locked in `new` with these options, no seed asked for
+        unsafe { self.surface.unlock(self.options, std::ptr::null_mut()) };
+    }
+}
+
+thread_local! {
+    // The buffer a padded surface's pixels are packed in while drawn, kept so the next frame
+    // does not allocate it again. It is out while this thread holds a surface's pixels as a
+    // slice, so a callback that reaches for a surface's pixels then gets none rather than a
+    // second slice over the same memory; a draw that panics leaves it out for good.
+    static PACKED: Cell<Option<Vec<u32>>> = const { Cell::new(Some(Vec::new())) };
+}
+
+/// Draws into `surface`'s pixels through `draw`, as a canvas holds them, locked for it, and
+/// says whether it did: not where it holds no canvas's pixels or cannot be locked, or while
+/// this thread draws or copies a surface's pixels already, which leaves it as it was. Where
+/// its rows are padded, `draw` gets them packed, written back after.
 pub(crate) fn draw_into(surface: &IOSurfaceRef, draw: impl FnOnce(&mut [u32])) -> bool {
-    if !unpadded(surface) {
+    let Some(stride) = stride(surface) else {
         return false;
-    }
-    let len = surface.width() * surface.height();
-    // SAFETY: locked for writing, with no seed asked for
-    if unsafe { surface.lock(IOSurfaceLockOptions(0), std::ptr::null_mut()) } != 0 {
+    };
+    let Some(mut packed) = PACKED.take() else {
         return false;
+    };
+    let (width, height) = (surface.width(), surface.height());
+    let locked = Locked::new(surface, IOSurfaceLockOptions(0));
+    let start = locked.as_ref().and_then(|_| base(surface));
+    if let Some(start) = start {
+        // SAFETY: `start` is aligned for words, and the surface's memory, which the system
+        // mapped, holds `height` rows `stride` words apart within a slice's bounds, as
+        // `stride` checked; locked for writing while `locked` lives, past this slice. No other
+        // slice of it lives meanwhile: this thread makes none while `PACKED` is out, and no
+        // other thread holds the surface, which is neither Send nor Sync. The window server no
+        // longer uses the surface `Surfaces::free` gave, which is not the one shown
+        let memory = unsafe { std::slice::from_raw_parts_mut(start, stride * height) };
+        if stride == width {
+            draw(memory);
+        } else {
+            packed.clear();
+            for row in memory.chunks_exact(stride) {
+                packed.extend_from_slice(&row[..width]);
+            }
+            draw(packed.as_mut_slice());
+            for (row, drawn) in memory
+                .chunks_exact_mut(stride)
+                .zip(packed.chunks_exact(width))
+            {
+                row[..width].copy_from_slice(drawn);
+            }
+        }
     }
-    // SAFETY: the surface's memory is `height` rows of `width` 4-byte pixels with nothing
-    // between them, as checked above, so `len` words from its base; locked for writing until
-    // the unlock below. No one else touches it meanwhile: the app draws only into the surface
-    // `Surfaces::free` gave, which the window server no longer uses and which is not the one
-    // shown, and `copy` reads from another surface than this
-    let pixels =
-        unsafe { std::slice::from_raw_parts_mut(surface.base_address().as_ptr().cast(), len) };
-    draw(pixels);
-    // SAFETY: as locked above
-    unsafe { surface.unlock(IOSurfaceLockOptions(0), std::ptr::null_mut()) };
-    true
+    PACKED.set(Some(packed));
+    start.is_some()
 }
 
-/// Copies the pixels of `from` into `to`, another surface of the same size, and says whether
-/// it did: not where either cannot be locked, or their sizes or layouts differ, which leaves
-/// `to` as it was.
+/// Copies the pixels of `from` into `to`, another surface of the same size, row by row
+/// whatever their padding, and says whether it did: not where either holds no canvas's
+/// pixels or cannot be locked, their sizes differ, or while this thread draws a surface's
+/// pixels, which leaves `to` as it was.
 pub(crate) fn copy(from: &IOSurfaceRef, to: &IOSurfaceRef) -> bool {
-    if std::ptr::eq(from, to)
-        || (from.width(), from.height()) != (to.width(), to.height())
-        || !unpadded(from)
-    {
+    // two references may name one surface, which its ID tells
+    if from.id() == to.id() || (from.width(), from.height()) != (to.width(), to.height()) {
         return false;
     }
-    let read = IOSurfaceLockOptions::ReadOnly;
-    // SAFETY: locked for reading, with no seed asked for
-    if unsafe { from.lock(read, std::ptr::null_mut()) } != 0 {
+    let (Some(source_stride), Some(target_stride)) = (stride(from), stride(to)) else {
         return false;
+    };
+    // out while the slices below live, as `PACKED` says
+    let Some(packed) = PACKED.take() else {
+        return false;
+    };
+    let (width, height) = (from.width(), from.height());
+    let read = Locked::new(from, IOSurfaceLockOptions::ReadOnly);
+    let write = read
+        .as_ref()
+        .and_then(|_| Locked::new(to, IOSurfaceLockOptions(0)));
+    let bases = write.as_ref().and_then(|_| Some((base(from)?, base(to)?)));
+    if let Some((source, target)) = bases {
+        // SAFETY: both bases are aligned for words, and each surface's memory holds `height`
+        // rows its stride apart within a slice's bounds, as `stride` checked; locked while
+        // `read` and `write` live, past these slices. They do not overlap, as `from` and `to`
+        // are different surfaces by their IDs, and no other slice of either lives meanwhile,
+        // as `draw_into` says
+        let (source, target) = unsafe {
+            (
+                std::slice::from_raw_parts(source.cast_const(), source_stride * height),
+                std::slice::from_raw_parts_mut(target, target_stride * height),
+            )
+        };
+        let rows = target
+            .chunks_exact_mut(target_stride)
+            .zip(source.chunks_exact(source_stride));
+        for (row, line) in rows {
+            row[..width].copy_from_slice(&line[..width]);
+        }
     }
-    let len = from.width() * from.height();
-    let copied = draw_into(to, |pixels| {
-        // SAFETY: `from`'s memory is `len` words in unpadded rows, as checked above, locked
-        // for reading until the unlock below; it is not `to`, checked above, so this slice
-        // and the one written do not overlap
-        let source =
-            unsafe { std::slice::from_raw_parts(from.base_address().as_ptr().cast(), len) };
-        pixels.copy_from_slice(source);
-    });
-    // SAFETY: as locked above
-    unsafe { from.unlock(read, std::ptr::null_mut()) };
-    copied
+    PACKED.set(Some(packed));
+    bases.is_some()
 }
 
 /// Rows `top..top + rows` of `image`, which share its pixels.
@@ -297,29 +385,60 @@ mod tests {
         assert_eq!((surfaces.list.len(), surfaces.shown()), (1, None));
     }
 
+    // The pixels of `surface` as a canvas holds them.
+    fn contents(surface: &IOSurfaceRef) -> Vec<u32> {
+        let mut read = Vec::new();
+        assert!(draw_into(surface, |pixels| read.extend_from_slice(pixels)));
+        read
+    }
+
     #[test]
-    fn a_surface_neither_copy_nor_draw_can_use_says_so_and_stays_as_it_was() {
-        let (one, other) = (surface(16, 8).unwrap(), surface(16, 8).unwrap());
+    fn padded_rows_are_drawn_and_copied_as_a_canvas_holds_them() {
+        // rows 64 bytes past 16 pixels, as IOSurface keeps them when asked
+        let (padded, tight) = (bgra(16, 8, 16 * 4 + 64).unwrap(), bgra(16, 8, 64).unwrap());
+        assert_ne!(padded.bytes_per_row(), 16 * 4);
+        assert_eq!(tight.bytes_per_row(), 16 * 4);
+        let words: Vec<u32> = (0..16 * 8).collect();
+        assert!(draw_into(&padded, |pixels| pixels.copy_from_slice(&words)));
+        assert_eq!(contents(&padded), words);
+        assert!(copy(&padded, &tight), "from padded rows");
+        assert_eq!(contents(&tight), words);
+        assert!(draw_into(&tight, |pixels| pixels.fill(7)));
+        assert!(copy(&tight, &padded), "into padded rows");
+        assert_eq!(contents(&padded), [7; 16 * 8]);
+        // a 615-point window at 2x has rows of 4920 bytes, which a frame's surface aligns as
+        // IOSurface asks, padding them on Apple silicon
+        let mut surfaces = Surfaces::new();
+        let first = surfaces.free((1230, 3)).unwrap();
+        // SAFETY: a constant string IOSurface defines
+        let row = IOSurfaceRef::align_property(unsafe { kIOSurfaceBytesPerRow }, 1230 * 4);
+        assert_eq!(surfaces.get(first).bytes_per_row(), row);
+        let words: Vec<u32> = (0..1230 * 3).collect();
+        assert!(draw_into(surfaces.get(first), |pixels| pixels.copy_from_slice(&words)));
+        assert_eq!(contents(surfaces.get(first)), words);
+    }
+
+    #[test]
+    fn pixels_are_lent_one_surface_at_a_time() {
+        let (one, other) = (bgra(16, 8, 64).unwrap(), bgra(16, 8, 64).unwrap());
+        // a callback that reaches for pixels again, of the same surface or another, gets none
+        assert!(draw_into(&one, |_| {
+            assert!(!draw_into(&one, |_| {}));
+            assert!(!copy(&other, &one));
+        }));
+        // and once it is done, they are lent again
+        assert!(draw_into(&one, |_| {}));
+    }
+
+    #[test]
+    fn a_copy_onto_itself_or_another_size_says_so_and_leaves_it_as_it_was() {
+        let (one, other) = (bgra(16, 8, 64).unwrap(), bgra(16, 8, 64).unwrap());
         let words: Vec<u32> = (0..16 * 8).collect();
         assert!(draw_into(&one, |pixels| pixels.copy_from_slice(&words)));
         assert!(draw_into(&other, |pixels| pixels.fill(7)));
-        let contents = |surface: &IOSurfaceRef| {
-            let mut read = Vec::new();
-            assert!(draw_into(surface, |pixels| read.extend_from_slice(pixels)));
-            read
-        };
-        // onto itself, or onto another size, nothing is copied
         assert!(!copy(&one, &one), "onto itself");
         assert_eq!(contents(&one), words);
-        assert!(!copy(&surface(8, 8).unwrap(), &other), "another size");
-        assert_eq!(contents(&other), [7; 16 * 8]);
-        // rows with bytes between them are no canvas's: never drawn into, nor copied from
-        let padded = bgra(16, 8, 16 * 4 + 64).unwrap();
-        assert_ne!(padded.bytes_per_row(), 16 * 4);
-        let mut drawn = false;
-        assert!(!draw_into(&padded, |_| drawn = true), "padded rows");
-        assert!(!drawn);
-        assert!(!copy(&padded, &other), "from padded rows");
+        assert!(!copy(&bgra(8, 8, 32).unwrap(), &other), "another size");
         assert_eq!(contents(&other), [7; 16 * 8]);
     }
 

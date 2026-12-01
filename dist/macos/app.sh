@@ -1,8 +1,9 @@
 #!/bin/sh
 # Makes nsxiv-ng.app from a release build of the viewer: the same binary the command line runs,
-# in Contents/MacOS, the Info.plist from dist/macos/Info.plist, and an ad-hoc signature, which
-# Gatekeeper does not take for a known developer's: a downloaded copy is quarantined until
-# `xattr -dr com.apple.quarantine nsxiv-ng.app` clears it. No icon. Usage:
+# in Contents/MacOS, the Info.plist from dist/macos/Info.plist, the icon dist/macos/nsxiv-ng.icns
+# in Contents/Resources, and an ad-hoc signature, which Gatekeeper does not take for a known
+# developer's: a downloaded copy is quarantined until
+# `xattr -dr com.apple.quarantine nsxiv-ng.app` clears it. Usage:
 #   [NSXIV_NG_UNIVERSAL=1] dist/macos/app.sh [DIR]
 # makes DIR/nsxiv-ng.app, by default in the build's release folder, and prints its path. The
 # binary is for this Mac's own architecture; with NSXIV_NG_UNIVERSAL=1 it is universal, built for
@@ -37,8 +38,9 @@ out=${1:-$release}
 app=$out/nsxiv-ng.app
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$release/nsxiv-ng" "$app/Contents/MacOS/nsxiv-ng"
+cp dist/macos/nsxiv-ng.icns "$app/Contents/Resources/nsxiv-ng.icns"
 sed -e "s/@IDENTIFIER@/$identifier/" -e "s/@VERSION@/$version/" -e "s/@MINIMUM@/$minimum/" \
 	dist/macos/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"

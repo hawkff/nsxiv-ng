@@ -11,6 +11,8 @@
 	<string>nsxiv-ng</string>
 	<key>CFBundleExecutable</key>
 	<string>nsxiv-ng</string>
+	<key>CFBundleIconFile</key>
+	<string>nsxiv-ng</string>
 	<key>CFBundleIdentifier</key>
 	<string>@IDENTIFIER@</string>
 	<key>CFBundleVersion</key>
