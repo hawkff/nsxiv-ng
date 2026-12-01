@@ -201,7 +201,12 @@ impl<'a> Locked<'a> {
     fn new(surface: &'a IOSurfaceRef, options: IOSurfaceLockOptions) -> Option<Self> {
         // SAFETY: no seed asked for
         let locked = unsafe { surface.lock(options, std::ptr::null_mut()) } == 0;
-        locked.then_some(Locked { surface, options })
+        // a guard made eagerly would unlock, on its drop, a lock that failed
+        if locked {
+            Some(Locked { surface, options })
+        } else {
+            None
+        }
     }
 }
 
