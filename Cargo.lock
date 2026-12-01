@@ -1001,7 +1001,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
 name = "nsxiv-ng"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "image",
  "nsxiv-ng-core",
@@ -1013,14 +1013,14 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "toml",
 ]
 
 [[package]]
 name = "nsxiv-ng-decode"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "hayro-jpeg2000",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-edit"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "fontdb",
  "nsxiv-ng-core",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-helper"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "landlock",
  "libc",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-linux"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64",
  "bytemuck",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-macos"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-render"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "fast_image_resize",
  "fontdb",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-session"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "image",
  "nsxiv-ng-core",
@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "nsxiv-ng-speed"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "x11rb",
 ]
