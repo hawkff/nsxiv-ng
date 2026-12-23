@@ -460,7 +460,7 @@ program, make no socket and use no
 `-v` prints the version and, on a second line, what the sandbox does on this machine:
 
 ```text
-nsxiv-ng 0.0.2
+nsxiv-ng 0.0.3
 sandbox: seccomp, landlock full; libheif VERSION
 ```
 
