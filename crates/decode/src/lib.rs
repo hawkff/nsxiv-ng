@@ -744,10 +744,14 @@ fn convert(rgba: &mut [u8], width: usize, source: &ColorProfile) {
                 return;
             };
             // most tagged photos carry sRGB itself, which changes no color: grays, and ramps of
-            // each channel beside half-bright others, so a wider gamut shows before it clips
+            // each channel alone, where the least of another shows, and beside half-bright
+            // others, so a wider gamut shows before it clips
             if source.is_matrix_shaper() {
                 let probe: Vec<u8> = (0..=255)
-                    .flat_map(|v| [[v; 4], [v, 128, 128, 0], [128, v, 128, 0], [128, 128, v, 0]])
+                    .flat_map(|v| {
+                        [0, 128].map(|o| [[v; 4], [v, o, o, 0], [o, v, o, 0], [o, o, v, 0]])
+                    })
+                    .flatten()
                     .flatten()
                     .collect();
                 let mut out = vec![0; probe.len()];
@@ -2105,6 +2109,18 @@ mod tests {
         let mut same = ramp.clone();
         to_srgb(&mut same, 256, &srgb);
         assert_eq!(same, ramp, "sRGB's own profile changes nothing");
+        // green a trace nearer red, which shows only where a color has no red
+        let mut near = ColorProfile::new_srgb();
+        let (red, green) = (near.red_colorant, near.green_colorant);
+        near.green_colorant.x = green.x + 0.0015 * red.x;
+        near.green_colorant.y = green.y + 0.0015 * red.y;
+        near.green_colorant.z = green.z + 0.0015 * red.z;
+        let mut pixel = [0, 255, 0, 255];
+        to_srgb(&mut pixel, 1, &near.encode().unwrap());
+        assert!(
+            pixel[0] > 1,
+            "a profile near sRGB still converts: {pixel:?}"
+        );
         let before = rgba.clone();
         to_srgb(&mut rgba, 2, b"no profile");
         assert_eq!(

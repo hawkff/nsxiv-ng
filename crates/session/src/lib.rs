@@ -715,7 +715,6 @@ impl Session {
             }
         }
         // the bar's height is known once the fonts are in, and the canvas changes with it
-        let fonts_in = self.fonts_in();
         let bar_height = bar::height(&mut self.text);
         if bar_height != self.bar_height {
             // only a bar the session draws, and shows, takes room by its font
@@ -752,7 +751,7 @@ impl Session {
         // redraw: the image or the fonts' layout asks for one, and with no font installed this does
         if !self.frame_was_final && self.frame_is_final() {
             self.frame_was_final = true;
-            if fonts_in && self.bar_height.is_none() {
+            if self.has_text() && self.bar_height.is_none() {
                 effects.push(Effect::Redraw(Part::Image));
             }
         }
