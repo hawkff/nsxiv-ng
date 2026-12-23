@@ -99,8 +99,15 @@ pub(crate) fn decode(
     }
     if side == 0
         && crate::previewed(plan.full)
-        && let Some(image) = thumbnail(&source, index, None).and_then(|small| draw(&small))
-        && crate::same_shape((image.width, image.height), plan.full)
+        && let Some(small) = thumbnail(&source, index, None)
+        && let (Ok(width), Ok(height)) = (
+            u32::try_from(CGImage::width(Some(&small))),
+            u32::try_from(CGImage::height(Some(&small))),
+        )
+        // no larger than the image, which the cap was held to
+        && width <= plan.full.0
+        && crate::same_shape((width, height), plan.full)
+        && let Some(image) = draw(&small)
     {
         preview(plan.full, image);
     }
@@ -185,13 +192,13 @@ fn thumbnail(
     let keys: [&CFString; 4] = unsafe {
         [
             kCGImageSourceCreateThumbnailWithTransform,
-            kCGImageSourceShouldCacheImmediately,
             kCGImageSourceCreateThumbnailFromImageAlways,
+            kCGImageSourceShouldCacheImmediately,
             kCGImageSourceThumbnailMaxPixelSize,
         ]
     };
     let values: [&CFType; 4] = [yes, yes, yes, &size];
-    let count = if side.is_some() { 4 } else { 2 };
+    let count = if side.is_some() { 4 } else { 1 };
     let options = CFDictionary::<CFString, CFType>::from_slices(&keys[..count], &values[..count]);
     // SAFETY: the options' keys are strings and their values CF objects, as ImageIO reads them
     unsafe { source.thumbnail_at_index(index, Some(options.as_opaque())) }
@@ -256,14 +263,18 @@ mod tests {
 
     // A HEIC of 64 × 32 pixels drawn by `paint`, with orientation `orientation`.
     fn heic(orientation: i32, paint: impl Fn(&CGContext)) -> Vec<u8> {
+        heic_of((64, 32), orientation, paint)
+    }
+
+    fn heic_of(size: (usize, usize), orientation: i32, paint: impl Fn(&CGContext)) -> Vec<u8> {
         // SAFETY: CoreGraphics' own constant name
         let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
         // SAFETY: no buffer, so CoreGraphics allocates its own
         let context = unsafe {
             CGBitmapContextCreate(
                 std::ptr::null_mut(),
-                64,
-                32,
+                size.0,
+                size.1,
                 8,
                 0,
                 Some(&srgb),
@@ -297,6 +308,17 @@ mod tests {
         let image = decode(File::open(&path).unwrap(), 1 << 30, 0, None, &mut |_, _| {}).unwrap();
         std::fs::remove_file(&path).unwrap();
         image
+    }
+
+    #[test]
+    fn a_large_heic_that_holds_no_thumbnail_gives_no_preview() {
+        let path = std::env::temp_dir().join(format!("nsxiv-ng-none-{}.heic", std::process::id()));
+        std::fs::write(&path, heic_of((2000, 1200), 1, |_| {})).unwrap();
+        let mut previews = 0;
+        let file = File::open(&path).unwrap();
+        let image = decode(file, 1 << 30, 0, None, &mut |_, _| previews += 1).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((image.width, previews), (2000, 0));
     }
 
     #[test]
@@ -383,7 +405,7 @@ mod tests {
         assert_eq!(kept.stream_position().unwrap(), 0, "no byte of it was read");
         // twice its length passes, and the pixels then tell
         assert!(matches!(
-            decode(open(), 2 * length, 0, None),
+            decode(open(), 2 * length, 0, None, &mut |_, _| {}),
             Err(DecodeError::TooLarge {
                 size: Some((320, 200))
             })

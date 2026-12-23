@@ -149,14 +149,11 @@ fn sequence_name(last: u8, first: Option<&str>, ss3: bool) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// A key held over slow frames repeats faster than they draw: a run of three or more of one
-/// key in one burst counts once, while a double tap still counts twice.
-pub fn collapsing_repeats(keys: &[Option<Keystroke>]) -> Vec<Option<Keystroke>> {
-    let mut out = Vec::new();
-    for run in keys.chunk_by(|a, b| a == b) {
-        out.extend_from_slice(if run.len() >= 3 { &run[..1] } else { run });
-    }
-    out
+/// How many of a run of one key in one burst count: a key held over slow frames repeats faster
+/// than they draw, so three or more count once, while a double tap still counts twice, and so
+/// does all of `typing` text.
+pub fn counted(run: usize, typing: bool) -> usize {
+    if run >= 3 && !typing { 1 } else { run }
 }
 
 #[cfg(test)]
@@ -314,12 +311,7 @@ mod tests {
 
     #[test]
     fn a_held_keys_repeats_count_once_and_a_double_tap_twice() {
-        let mut held = vec![key("j"); 5];
-        held.extend([key("k"), key("k")]);
-        assert_eq!(collapsing_repeats(&held), [key("j"), key("k"), key("k")]);
-        assert_eq!(
-            collapsing_repeats(&[None, None, None, key("j")]),
-            [None, key("j")]
-        );
+        assert_eq!([1, 2, 3, 9].map(|run| counted(run, false)), [1, 2, 1, 1]);
+        assert_eq!(counted(3, true), 3, "the zeros of a name typed");
     }
 }

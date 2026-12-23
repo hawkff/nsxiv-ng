@@ -227,13 +227,12 @@ struct Input {
 }
 
 impl Input {
-    /// The keys in the rest and then `bytes`, a held key's repeats once; a sequence they end
-    /// inside waits as the rest.
+    /// The keys in the rest and then `bytes`; a sequence they end inside waits as the rest.
     fn take(&mut self, bytes: &[u8]) -> Vec<Option<Keystroke>> {
         let joined = [&self.rest[..], bytes].concat();
         let (keys, rest) = keys::keys(&joined);
         self.rest = rest.to_vec();
-        keys::collapsing_repeats(&keys)
+        keys
     }
 
     fn waiting(&self) -> bool {
@@ -1299,8 +1298,10 @@ fn input(driver: &mut Driver<Terminal>, bytes: &[u8]) {
     let gone = terminal.images_gone(bytes);
     let keys = terminal.input.take(bytes);
     let waiting = terminal.input.waiting();
-    for key in keys {
-        pressed(driver, key);
+    for run in keys.chunk_by(|a, b| a == b) {
+        for key in &run[..keys::counted(run.len(), driver.typing())] {
+            pressed(driver, key.clone());
+        }
     }
     if gone {
         driver.redraw();
