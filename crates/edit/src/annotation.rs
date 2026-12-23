@@ -17,6 +17,7 @@ pub enum Tool {
     Stamp,
     Censor,
     Spotlight,
+    Crop,
 }
 
 impl Tool {
@@ -33,6 +34,7 @@ impl Tool {
             Tool::Stamp => "stamp",
             Tool::Censor => "censor",
             Tool::Spotlight => "spotlight",
+            Tool::Crop => "crop",
         }
     }
 }
@@ -211,7 +213,7 @@ impl Annotation {
         match self.tool {
             Tool::Arrow if handle == 0 => out.start = to,
             Tool::Arrow => out.end = to,
-            Tool::Rect | Tool::Ellipse | Tool::Censor | Tool::Spotlight => {
+            Tool::Rect | Tool::Ellipse | Tool::Censor | Tool::Spotlight | Tool::Crop => {
                 let r = self.rect();
                 let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.max_x(), r.max_y());
                 match handle {
@@ -239,14 +241,17 @@ impl Annotation {
         .max(10.0);
         match self.tool {
             Tool::Arrow => segment_distance(at, self.start, self.end) < slop,
-            Tool::Rect | Tool::Ellipse | Tool::Censor | Tool::Spotlight => {
+            Tool::Rect | Tool::Ellipse | Tool::Censor | Tool::Spotlight | Tool::Crop => {
                 let outer = inset(self.rect(), -slop);
-                let solid = self.fill != FillMode::Stroke
-                    || matches!(self.tool, Tool::Censor | Tool::Spotlight);
+                let solid = match self.tool {
+                    Tool::Rect | Tool::Ellipse => self.fill != FillMode::Stroke,
+                    tool => tool != Tool::Crop,
+                };
                 if solid {
                     return contains(outer, at);
                 }
-                // a stroked shape is hollow, as a stroke of the rectangle's own
+                // a stroked shape is hollow, as a stroke of the rectangle's own, and so is a
+                // crop, which would take the clicks on everything in it
                 let inner = inset(self.rect(), slop);
                 let hollow = inner.width > 0.0 && inner.height > 0.0 && contains(inner, at);
                 contains(outer, at) && !hollow
@@ -297,7 +302,7 @@ impl Annotation {
     pub fn handles(&self) -> Vec<Point> {
         match self.tool {
             Tool::Arrow => vec![self.start, self.end],
-            Tool::Rect | Tool::Ellipse | Tool::Censor | Tool::Spotlight => {
+            Tool::Rect | Tool::Ellipse | Tool::Censor | Tool::Spotlight | Tool::Crop => {
                 let r = self.rect();
                 let corner = |x, y| Point { x, y };
                 vec![

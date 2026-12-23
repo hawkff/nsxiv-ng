@@ -810,15 +810,13 @@ impl Viewer {
         }
     }
 
-    // Ends the viewer as the q key does, so -o still prints, a C-x prefix ended first, which
-    // would give the q to the key-handler, and an edit dropped, as Command-q drops it.
+    // Ends the viewer as the q key does, so -o still prints, and an edit dropped, as Command-q
+    // drops it.
     fn quit(&mut self) -> Vec<Request> {
         if let Some(field) = self.field.take() {
             field.removeFromSuperview();
         }
-        let _ = self.session.end_edit();
-        self.session.end_prefix();
-        self.session.key(&Keystroke::new("q")).unwrap_or_default()
+        self.session.quit()
     }
 
     // An edit's text field over `rect`, in the canvas's points from its top left: bold system
@@ -969,9 +967,12 @@ fn key(event: &NSEvent) -> bool {
                 return requests.unwrap_or_default();
             }
         }
-        // an edit takes every key but Command's, bound or not, and neither beeps for one it has
-        // no use for nor drops a repeat
-        let editing = viewer.session.editing() && !flags.contains(NSEventModifierFlags::Command);
+        // an edit and the text of / take every key but Command's, bound or not, and neither beep
+        // for one they have no use for nor drop a repeat
+        // shortcut: / takes a key's character without dead keys or Option; read the text the
+        // system composes once names that need them are looked for
+        let editing = (viewer.session.editing() || viewer.session.typing())
+            && !flags.contains(NSEventModifierFlags::Command);
         let name = key_name(event.keyCode(), characters.as_deref().unwrap_or(""));
         let Some(name) = name.filter(|_| !flags.contains(NSEventModifierFlags::Command)) else {
             viewer.session.end_prefix();

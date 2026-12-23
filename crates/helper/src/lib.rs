@@ -38,6 +38,8 @@ pub const PROBE: &str = "--decode-helper-probe";
 const IMAGE: u8 = 0;
 const TOO_LARGE: u8 = 1;
 const UNREADABLE: u8 = 2;
+// and before it may come a preview: the image's size, then a smaller image as an answer
+const PREVIEW: u8 = 3;
 // no file name or error message runs longer
 const MAX_TEXT: usize = 4096;
 /// The flags a request goes with. Darwin has no MSG_NOSIGNAL; a Rust program ignores SIGPIPE
@@ -50,6 +52,25 @@ const SEND_FLAGS: SendFlags = SendFlags::empty();
 /// How long a helper decodes in all before a new one takes its place, well short of its CPU
 /// limit, which would end it in the middle of a file.
 const LIFE: Duration = Duration::from_secs(60);
+
+/// What takes an image's preview, before the image: the image's size, and its pixels in small.
+pub type OnPreview<'a> = &'a mut dyn FnMut((u32, u32), Image);
+
+/// The pixels an image has at least for its preview to come first; a smaller one decodes in a
+/// few frames' time.
+const PREVIEWED: u64 = 2_000_000;
+
+// Whether an image of this size gets a preview first.
+fn previewed((width, height): (u32, u32)) -> bool {
+    u64::from(width) * u64::from(height) >= PREVIEWED
+}
+
+// Whether a thumbnail has the aspect ratio of its image, to within a pixel, so one turned or
+// cropped otherwise than the image never stands in for it.
+fn same_shape((w, h): (u32, u32), (width, height): (u32, u32)) -> bool {
+    let skew = (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width));
+    skew <= u64::from(width.max(height))
+}
 
 /// A pool of decoding helpers.
 pub struct Helpers {
@@ -93,7 +114,18 @@ impl Helpers {
 
     /// Decodes the file in a helper when its format needs one, and in this process otherwise.
     pub fn decode(&self, path: &Path, max_bytes: u64) -> Result<Image, DecodeError> {
-        self.run(path, max_bytes, 0, None)
+        self.run(path, max_bytes, 0, None, &mut |_, _| {})
+    }
+
+    /// [`decode`](Self::decode), with the thumbnail embedded in a large HEIC or AVIF file given
+    /// to `preview` as soon as it is decoded, before the image, which takes far longer.
+    pub fn decode_previewed(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        preview: OnPreview,
+    ) -> Result<Image, DecodeError> {
+        self.run(path, max_bytes, 0, None, preview)
     }
 
     /// [`decode`](Self::decode) for a thumbnail that must cover `side` pixels: on Linux a HEIC
@@ -109,7 +141,7 @@ impl Helpers {
         max_bytes: u64,
         share: Option<&DecodeShare>,
     ) -> Result<Image, DecodeError> {
-        self.run(path, max_bytes, side.max(1), share)
+        self.run(path, max_bytes, side.max(1), share, &mut |_, _| {})
     }
 
     fn run(
@@ -118,6 +150,7 @@ impl Helpers {
         max_bytes: u64,
         side: u32,
         share: Option<&DecodeShare>,
+        preview: OnPreview,
     ) -> Result<Image, DecodeError> {
         let mut file = File::open(path).map_err(unreadable)?;
         let helped = nsxiv_ng_decode::needs_helper(&mut file, path).map_err(unreadable)?;
@@ -127,13 +160,14 @@ impl Helpers {
         }
         #[cfg(target_os = "macos")]
         if helped == Some(nsxiv_ng_decode::Helped::Heif) {
-            return imageio::decode(file, max_bytes, side, share);
+            return imageio::decode(file, max_bytes, side, share, preview);
         }
         let fonts = helped == Some(nsxiv_ng_decode::Helped::Svg)
             && nsxiv_ng_decode::svg_may_hold_text(&mut file).map_err(unreadable)?;
         let mut helper = self.take(fonts)?;
         let began = Instant::now();
-        match helper.decode(file, path, max_bytes.min(self.cap), side, self.timeout) {
+        let cap = max_bytes.min(self.cap);
+        match helper.decode(file, path, cap, side, self.timeout, preview) {
             Ok(answer) => {
                 helper.busy += began.elapsed();
                 self.give_back(helper);
@@ -216,6 +250,7 @@ impl Helper {
         max_bytes: u64,
         side: u32,
         timeout: Duration,
+        preview: OnPreview,
     ) -> Result<Result<Image, DecodeError>, String> {
         let name = path.file_name().map_or(&[][..], |name| name.as_bytes());
         let name = &name[..name.len().min(MAX_TEXT)];
@@ -258,7 +293,7 @@ impl Helper {
             socket: &mut self.socket,
             by: deadline,
         };
-        read_answer(&mut answer, max_bytes).map_err(failure)
+        read_answer(&mut answer, max_bytes, preview).map_err(failure)
     }
 }
 
@@ -287,30 +322,28 @@ impl Drop for Helper {
     }
 }
 
-// The helper's answer. An Err is a helper that failed or broke the protocol, as one that
-// sends more pixels than the cap holds.
-fn read_answer(socket: &mut impl Read, max_bytes: u64) -> io::Result<Result<Image, DecodeError>> {
+// The helper's answer, after a preview where it sends one. An Err is a helper that failed or
+// broke the protocol, as one that sends more pixels than the cap holds.
+fn read_answer(
+    socket: &mut impl Read,
+    max_bytes: u64,
+    preview: OnPreview,
+) -> io::Result<Result<Image, DecodeError>> {
     let mut tag = [0; 1];
     socket.read_exact(&mut tag)?;
     let mut head = [0; 9];
-    match tag[0] {
-        IMAGE => {
-            socket.read_exact(&mut head)?;
-            let (width, height) = dimensions(&head[..8]);
-            // in u128, so dimensions no image has cannot wrap past the check
-            let bytes = u128::from(width) * u128::from(height) * 4;
-            if bytes > u128::from(max_bytes) {
-                return Err(io::Error::other("more pixels than the cap holds"));
-            }
-            let mut rgba = vec![0; usize::try_from(bytes).map_err(io::Error::other)?];
-            socket.read_exact(&mut rgba)?;
-            Ok(Ok(Image {
-                width,
-                height,
-                rgba,
-                may_animate: head[8] != 0,
-            }))
+    if tag[0] == PREVIEW {
+        socket.read_exact(&mut head[..8])?;
+        let size = dimensions(&head[..8]);
+        socket.read_exact(&mut tag)?;
+        if tag[0] != IMAGE {
+            return Err(io::Error::other("a preview of no pixels"));
         }
+        preview(size, read_image(socket, max_bytes)?);
+        socket.read_exact(&mut tag)?;
+    }
+    match tag[0] {
+        IMAGE => read_image(socket, max_bytes).map(Ok),
         TOO_LARGE => {
             socket.read_exact(&mut head)?;
             let size = (head[0] != 0).then(|| dimensions(&head[1..]));
@@ -331,6 +364,26 @@ fn read_answer(socket: &mut impl Read, max_bytes: u64) -> io::Result<Result<Imag
         }
         _ => Err(io::Error::other("an answer of no known kind")),
     }
+}
+
+// An image after its tag.
+fn read_image(socket: &mut impl Read, max_bytes: u64) -> io::Result<Image> {
+    let mut head = [0; 9];
+    socket.read_exact(&mut head)?;
+    let (width, height) = dimensions(&head[..8]);
+    // in u128, so dimensions no image has cannot wrap past the check
+    let bytes = u128::from(width) * u128::from(height) * 4;
+    if bytes > u128::from(max_bytes) {
+        return Err(io::Error::other("more pixels than the cap holds"));
+    }
+    let mut rgba = vec![0; usize::try_from(bytes).map_err(io::Error::other)?];
+    socket.read_exact(&mut rgba)?;
+    Ok(Image {
+        width,
+        height,
+        rgba,
+        may_animate: head[8] != 0,
+    })
 }
 
 fn dimensions(bytes: &[u8]) -> (u32, u32) {
@@ -381,8 +434,58 @@ mod tests {
             busy: Duration::ZERO,
         };
         let file = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let answer = helper.decode(file, Path::new("a.svg"), 1 << 20, 0, Duration::from_secs(1));
+        let answer = helper.decode(
+            file,
+            Path::new("a.svg"),
+            1 << 20,
+            0,
+            Duration::from_secs(1),
+            &mut |_, _| {},
+        );
         assert_eq!(answer.err().as_deref(), Some("the decoder crashed"));
+    }
+
+    #[test]
+    fn a_preview_is_held_to_the_cap_and_an_image_or_an_error_follows_it() {
+        let image = |width: u32| {
+            let head = [
+                &[IMAGE][..],
+                &width.to_le_bytes(),
+                &1u32.to_le_bytes(),
+                &[0],
+            ]
+            .concat();
+            [head, vec![7; width as usize * 4]].concat()
+        };
+        let size = [&9u32.to_le_bytes()[..], &3u32.to_le_bytes()].concat();
+        let read = |parts: &[&[u8]], cap| {
+            let mut previews = Vec::new();
+            let answer = read_answer(&mut &parts.concat()[..], cap, &mut |size, small| {
+                previews.push((size, small.width));
+            });
+            (answer.map(|a| a.map(|i| i.width).is_ok()).ok(), previews)
+        };
+        let preview = [&[PREVIEW][..], &size].concat();
+        let shown = vec![((9, 3), 2)];
+        assert_eq!(
+            read(&[&preview, &image(2), &image(5)], 20),
+            (Some(true), shown.clone())
+        );
+        let failed = [UNREADABLE, 0, 0, 0, 0];
+        assert_eq!(
+            read(&[&preview, &image(2), &failed], 20),
+            (Some(false), shown)
+        );
+        assert_eq!(
+            read(&[&preview, &image(6), &image(5)], 20),
+            (None, vec![]),
+            "past the cap"
+        );
+        assert_eq!(
+            read(&[&preview, &failed, &image(5)], 20),
+            (None, vec![]),
+            "no pixels"
+        );
     }
 
     #[test]
@@ -453,7 +556,7 @@ mod tests {
             socket: &mut ours,
             by: Instant::now() + Duration::from_millis(600),
         };
-        let error = read_answer(&mut reads, 1 << 20).unwrap_err();
+        let error = read_answer(&mut reads, 1 << 20, &mut |_, _| {}).unwrap_err();
         assert_eq!(failure(error), "the decoder ran out of time");
         drop(ours);
         dripper.join().unwrap();

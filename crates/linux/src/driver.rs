@@ -235,15 +235,9 @@ impl<F: Frontend> Driver<F> {
         self.session.typing()
     }
 
-    /// Ends the viewer as the q key does, so -o still prints, a C-x prefix ended first, which
-    /// would give the q to the key-handler, and an edit dropped, which would take the q.
+    /// Ends the viewer, as [`Session::quit`] does.
     pub fn quit(&mut self) {
-        self.event(|session| {
-            let mut requests = session.end_edit();
-            session.end_prefix();
-            requests.extend(session.key(&Keystroke::new("q")).unwrap_or_default());
-            requests
-        });
+        self.event(Session::quit);
     }
 
     /// The frontend's window changed, or may have, as on a resize whose cells stay and whose

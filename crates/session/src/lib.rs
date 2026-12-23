@@ -189,12 +189,20 @@ enum Answer {
         complete: bool,
     },
     Thumbnail(Made),
+    Preview(Preview),
     /// A recognition's answer, for the edit numbered `edit`.
     Recognized {
         edit: u64,
         job: u64,
         answer: nsxiv_ng_edit::Recognition,
     },
+}
+
+/// The thumbnail a file holds, which comes ahead of its image, `size` large.
+struct Preview {
+    path: PathBuf,
+    size: (u32, u32),
+    image: Image,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -232,6 +240,8 @@ pub struct Session {
     zoom_levels: u32,
     /// The image on screen and its turn, which stay while the next file decodes.
     shown: Option<Arc<Pyramid>>,
+    /// The preview that shows in its place until the image it is of comes in.
+    preview: Option<Image>,
     turn: Turn,
     /// The animation of the image on screen, with the request it answers, and the frame it
     /// was told is on screen.
@@ -315,11 +325,24 @@ impl Session {
         let wake: Wake = Arc::new(wake);
         let (sender, answers) = mpsc::channel();
         let decoding = Arc::clone(&helpers);
+        let preview = answerer(&sender, &wake, Answer::Preview);
         let loader = Loader::with_decoder(
             limits.threads,
             limits.max_image_bytes,
             limits.cache_bytes,
-            move |path, cap| decoding.decode(path, cap),
+            move |path, cap| {
+                // a terminal's frame costs too much for one that shows for a moment
+                if bar != Bar::Drawn {
+                    return decoding.decode(path, cap);
+                }
+                decoding.decode_previewed(path, cap, &mut |size, image| {
+                    preview(Preview {
+                        path: path.to_owned(),
+                        size,
+                        image,
+                    });
+                })
+            },
             answerer(&sender, &wake, Answer::Loaded),
         );
         // the grid loads no images, so its thumbnails take the Loader's share of the cores
@@ -360,6 +383,7 @@ impl Session {
             // the viewport takes the defaults for a list it refuses
             zoom_levels: config.zoom_levels.len().max(ZOOM_LEVELS.len()) as u32,
             shown: None,
+            preview: None,
             turn: Turn::default(),
             animation: None,
             frame_shown: 0,
@@ -507,8 +531,10 @@ impl Session {
     /// told of later; the answers that make it hold come with a redraw.
     pub fn frame_is_final(&mut self) -> bool {
         let viewer = &self.viewer;
-        let shows =
-            viewer.thumbnail_mode() || viewer.image().is_some() || viewer.error_text().is_some();
+        let shows = viewer.thumbnail_mode()
+            || viewer.image().is_some()
+            || self.preview.is_some()
+            || viewer.error_text().is_some();
         let text = self.has_text();
         // fonts in that the answers have yet to take in leave the rows the window has unknown
         self.frame_was_final
@@ -551,6 +577,15 @@ impl Session {
         }
         let effects = self.viewer.key(key)?;
         Some(self.carry(effects))
+    }
+
+    /// Ends the viewer as `q` does, so -o still prints: an edit, a C-x prefix and the text of
+    /// `/`, which would each take the key, end first.
+    pub fn quit(&mut self) -> Vec<Request> {
+        let mut requests = self.end_edit();
+        let effects = self.viewer.quit();
+        requests.extend(self.carry(effects));
+        requests
     }
 
     /// When the next timer is due, if one is set. It changes with every call into the session.
@@ -697,6 +732,18 @@ impl Session {
                 Answer::Recognized { edit, job, answer } => {
                     edited.extend(self.recognized(edit, job, answer));
                 }
+                Answer::Preview(Preview { path, size, image }) => {
+                    if self.viewer.current_entry().is_some_and(|e| e.path == path) {
+                        let fx = self.viewer.preview(Size {
+                            width: f64::from(size.0),
+                            height: f64::from(size.1),
+                        });
+                        if !fx.is_empty() {
+                            self.preview = Some(image);
+                        }
+                        effects.extend(fx);
+                    }
+                }
                 Answer::Thumbnail(made) => {
                     let viewer = &self.viewer;
                     // only a store past its budget needs the cells in view
@@ -818,6 +865,7 @@ impl Session {
         };
         self.animation = None;
         self.drawn = None;
+        self.preview = None;
         // the reason, which the screen does not show, as a warning
         if let Err(why @ (DecodeError::Unreadable(_) | DecodeError::NoPreview)) = &pyramid
             && !self.quiet
@@ -948,6 +996,15 @@ impl Session {
             } else if let Some(message) = viewer.error_text() {
                 let whole = [0, 0, width as i32, main as i32];
                 bar::error(&mut area, &mut self.text, message, whole, scale, self.error);
+            } else if let Some(preview) = &self.preview {
+                let image = image_view::Image {
+                    width: preview.width,
+                    height: preview.height,
+                    levels: &[&preview.rgba[..]],
+                    opaque: false,
+                };
+                let (view, colors) = (viewer.viewport(), self.colors.as_ref());
+                image_view::draw_stretched(&mut area, &image, view, self.turn, colors, scale);
             } else if let Some(pyramid) = &self.shown {
                 if let Some((_, animation)) = &self.animation
                     && viewer.image().is_some_and(ImageInfo::is_animated)
@@ -1050,6 +1107,7 @@ impl Session {
         if viewer.thumbnail_mode()
             || viewer.error_text().is_some()
             || self.drawn.is_some()
+            || self.preview.is_some()
             || viewer.image().is_some_and(ImageInfo::is_animated)
             || !Weak::ptr_eq(&last.image, &Arc::downgrade(pyramid))
         {
@@ -1344,7 +1402,8 @@ impl Session {
             self.forward = current > self.last;
             self.last = current;
         }
-        if self.viewer.image().is_some() {
+        // a preview's too
+        if self.viewer.display_size().is_some() {
             let (flip_h, flip_v) = self.viewer.flips();
             self.turn = Turn {
                 rotation: self.viewer.rotation(),
@@ -1613,6 +1672,66 @@ mod tests {
             session.hold_fonts = false;
             answers(&mut session, Session::frame_is_final);
         }
+    }
+
+    #[test]
+    fn a_preview_shows_in_the_place_of_the_image_still_decoding() {
+        let dir = std::env::temp_dir().join(format!("nsxiv-ng-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a FIFO: its decode waits in open until the test opens the other end
+        let slow = dir.join("slow.png");
+        let made = std::process::Command::new("mkfifo").arg(&slow).status();
+        assert!(made.unwrap().success());
+        let files = vec![FileEntry::new(slow.clone())];
+        let (mut session, _) = session(Options::default(), files, Bar::Drawn);
+        let window = Size {
+            width: 200.0,
+            height: 100.0,
+        };
+        session.resize(window, 1.0);
+        session.start();
+        let preview = |path: &Path| {
+            Answer::Preview(Preview {
+                path: path.to_owned(),
+                size: (400, 200),
+                image: Image {
+                    width: 2,
+                    height: 1,
+                    rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
+                    may_animate: false,
+                },
+            })
+        };
+        session
+            .sender
+            .send(preview(&dir.join("other.png")))
+            .unwrap();
+        assert_eq!(session.answers(), [], "another file's");
+        assert!(!session.frame_is_final());
+        session.sender.send(preview(&slow)).unwrap();
+        let requests = session.answers();
+        let image = Size {
+            width: 400.0,
+            height: 200.0,
+        };
+        assert!(
+            requests.contains(&Request::FitWindow { image, bar: 0.0 }),
+            "{requests:?}"
+        );
+        assert!(session.frame_is_final());
+        let mut pixels = vec![0; 200 * 100];
+        let mut canvas = Canvas::new(&mut pixels, 200, 100).unwrap();
+        session.draw(&mut canvas, 1.0, Frame::default());
+        let (red, blue) = (canvas::rgb(255, 0, 0), canvas::rgb(0, 0, 255));
+        assert_eq!((pixels[0], pixels[99 * 200 + 199]), (red, blue));
+        // both ends, so the decode goes on whether or not it waits for one
+        let ends = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&slow);
+        drop(ends.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -16,7 +16,7 @@ use nsxiv_ng_decode::{DecodeError, Image, fontdb};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
 use rustix::process::{Resource, Rlimit, setrlimit};
 
-use crate::{IMAGE, MAX_TEXT, TOO_LARGE, UNREADABLE};
+use crate::{IMAGE, MAX_TEXT, OnPreview, PREVIEW, TOO_LARGE, UNREADABLE};
 #[cfg(target_os = "macos")]
 use std::ffi::{CStr, c_char, c_int};
 #[cfg(target_os = "linux")]
@@ -59,7 +59,13 @@ pub fn serve(cap: u64, fonts: bool) -> ExitCode {
         match receive(&mut socket) {
             Ok(Some(request)) => {
                 let locked = sandbox.as_ref().map(|_| ()).map_err(String::as_str);
-                if send(&mut socket, &answer(locked, request, cap)).is_err() {
+                let mut sent = Ok(());
+                let decoded = answer(locked, request, cap, &mut |(width, height), image| {
+                    let size = [width.to_le_bytes(), height.to_le_bytes()].concat();
+                    sent = (socket.write_all(&[&[PREVIEW], &size[..]].concat()))
+                        .and_then(|()| send(&mut socket, &Ok(image)));
+                });
+                if sent.and_then(|()| send(&mut socket, &decoded)).is_err() {
                     return ExitCode::FAILURE;
                 }
             }
@@ -76,6 +82,7 @@ fn answer(
     locked: Result<(), &str>,
     #[cfg_attr(target_os = "macos", allow(unused_mut))] mut request: Request,
     cap: u64,
+    #[cfg_attr(target_os = "macos", allow(unused_variables))] preview: OnPreview,
 ) -> Result<Image, DecodeError> {
     if let Err(why) = locked {
         return Err(DecodeError::Unreadable(format!(
@@ -88,7 +95,7 @@ fn answer(
     // reaches decode_file there, which refuses it, as it decodes no HEIF
     #[cfg(target_os = "linux")]
     if let Ok(Some(Helped::Heif)) = nsxiv_ng_decode::needs_helper(&mut request.file, path) {
-        return heif::decode(request.file, max_bytes, request.side);
+        return heif::decode(request.file, max_bytes, request.side, preview);
     }
     nsxiv_ng_decode::decode_file(request.file, path, max_bytes)
 }
@@ -918,7 +925,7 @@ mod tests {
             max_bytes: 1 << 20,
             side: 0,
         };
-        let refused = answer(Err("close_range: ENOSYS"), request, 1 << 20);
+        let refused = answer(Err("close_range: ENOSYS"), request, 1 << 20, &mut |_, _| {});
         assert_eq!(
             refused.map(|image| image.width),
             Err(DecodeError::Unreadable(

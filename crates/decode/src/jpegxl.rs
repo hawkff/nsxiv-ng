@@ -1,13 +1,11 @@
 //! JPEG XL, through jxl-rs, which turns the image as its header asks and composes its frames.
-//!
-//! shortcut: an animated JPEG XL shows its first frame; teach `Animation` its frames once such
-//! files turn up.
 
 use std::fs::File;
 use std::io::BufReader;
+use std::time::Duration;
 
 use image::error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind};
-use image::{ColorType, ImageDecoder, ImageError, ImageResult};
+use image::{ColorType, Delay, Frame, ImageDecoder, ImageError, ImageResult, RgbaImage};
 use jxl::api::{
     AlphaMode, Event, ExtraChannel, JxlColorEncoding, JxlColorProfile, JxlColorType, JxlDataFormat,
     JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, JxlPrimaries, JxlTransferFunction,
@@ -88,6 +86,57 @@ impl JxlDecoder {
             gray,
             icc,
         })
+    }
+}
+
+impl JxlDecoder {
+    pub(crate) fn is_animated(&self) -> bool {
+        (self.decoder.basic_info()).is_some_and(|info| info.animation.is_some())
+    }
+
+    /// The next frame, composed, with how long it shows; None at the end of the file.
+    fn next_frame(&mut self) -> ImageResult<Option<Frame>> {
+        loop {
+            match (self.decoder)
+                .process(&mut self.reader, None, None)
+                .map_err(from_jxl)?
+            {
+                Event::FrameHeader => break,
+                Event::Complete => return Ok(None),
+                Event::NeedMoreInput { .. } => return Err(jxl_error("the file ends early")),
+                _ => {}
+            }
+        }
+        let shows = (self.decoder.frame_header()).and_then(|header| header.duration);
+        // in milliseconds; none a clock can count shows as one of no time does
+        let shows = Duration::try_from_secs_f64(shows.unwrap_or(0.0) / 1000.0).unwrap_or_default();
+        let bytes = usize::from(self.color_type().bytes_per_pixel());
+        let row = self.width as usize * bytes;
+        let mut pixels = vec![0; row * self.height as usize];
+        let mut buffers = [JxlOutputBuffer::new(&mut pixels, self.height as usize, row)];
+        process_until(
+            &mut self.decoder,
+            &mut self.reader,
+            Some(&mut buffers),
+            |e| matches!(e, Event::FrameComplete { .. }),
+        )?;
+        if self.gray {
+            let (grays, _) = pixels.as_chunks::<2>();
+            pixels = grays.iter().flat_map(|&[v, a]| [v, v, v, a]).collect();
+        }
+        let image = RgbaImage::from_raw(self.width, self.height, pixels)
+            .ok_or_else(|| jxl_error("a frame of another size"))?;
+        let delay = Delay::from_saturating_duration(shows);
+        Ok(Some(Frame::from_parts(image, 0, 0, delay)))
+    }
+}
+
+/// The frames of an animation, in order, up to one that fails.
+impl Iterator for JxlDecoder {
+    type Item = ImageResult<Frame>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_frame().transpose()
     }
 }
 

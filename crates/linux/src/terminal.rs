@@ -856,7 +856,9 @@ impl Terminal {
         let (columns, rows) = (self.cells.columns, self.cells.image_rows(bar));
         let status = bar.then(|| {
             let (left, right) = viewer.status_text();
-            let left = viewer.error_text().map_or(left, str::to_owned);
+            // the text of / shows over an error's
+            let error = viewer.error_text().filter(|_| !viewer.finding());
+            let left = error.map_or(left, str::to_owned);
             text::status_line(&left, &right, columns)
         });
         let mut out = b"\x1b[?2026h".to_vec();

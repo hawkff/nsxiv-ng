@@ -144,6 +144,8 @@ pub struct Viewer {
     thumbnail_mode: bool,
     bar_visible: bool,
     image: Option<ImageInfo>,
+    /// The size of the image that decodes while a preview of it shows.
+    previewed: Option<Size>,
     error_text: Option<String>,
     frame_index: usize,
     animation_playing: bool,
@@ -163,6 +165,11 @@ pub struct Viewer {
     slideshow_running: bool,
     slideshow_delay: f64,
     prefix_external: bool,
+    /// What `/` looks for in the files' names, while it is typed, and what it looked for last.
+    find: Option<String>,
+    found: String,
+    /// The config's keys that act as others.
+    keys: Vec<(Keystroke, Option<Keystroke>)>,
     requests: u64,
     pending: Option<PendingLoad>,
     /// The request whose answer is on screen.
@@ -184,8 +191,8 @@ impl Viewer {
         Viewer::with_config(options, files, &Config::default())
     }
 
-    /// A viewer whose slideshow delay, color steps, zoom levels, pan step and thumbnail sizes
-    /// come from `config`.
+    /// A viewer whose slideshow delay, color steps, zoom levels, pan step, thumbnail sizes and
+    /// keys come from `config`.
     pub fn with_config(options: Options, files: Vec<FileEntry>, config: &Config) -> Self {
         // Options and a Config built in code skip the parsers' checks, so the delays and steps
         // may be odd
@@ -217,6 +224,7 @@ impl Viewer {
             last_marked: 0,
             mark_count,
             image: None,
+            previewed: None,
             error_text: None,
             frame_index: 0,
             animation_playing: false,
@@ -231,6 +239,9 @@ impl Viewer {
             grid,
             slideshow_running: false,
             prefix_external: false,
+            find: None,
+            found: String::new(),
+            keys: config.keys.clone(),
             requests: 0,
             pending: None,
             shown: 0,
@@ -264,8 +275,14 @@ impl Viewer {
         self.thumbnail_mode
     }
 
+    /// Whether the bar shows, as it does for the text `/` takes even where it is hidden.
     pub fn bar_visible(&self) -> bool {
-        self.bar_visible
+        self.bar_visible || self.finding()
+    }
+
+    /// Whether `/` waits for text, which every key goes to.
+    pub fn finding(&self) -> bool {
+        self.find.is_some()
     }
 
     pub fn image(&self) -> Option<&ImageInfo> {
@@ -316,7 +333,7 @@ impl Viewer {
 
     /// The image's pixels as shown, the turn applied.
     pub fn display_size(&self) -> Option<Size> {
-        let s = self.image.as_ref()?.size;
+        let s = (self.image.as_ref().map(|i| i.size)).or(self.previewed)?;
         Some(if self.rotation.is_multiple_of(180) {
             s
         } else {
@@ -349,6 +366,13 @@ impl Viewer {
         let Some(entry) = self.current_entry() else {
             return (String::new(), "0/0".to_owned());
         };
+        if let Some(text) = &self.find {
+            let count = match text.as_str() {
+                "" => String::new(),
+                _ => format!("{} found", self.matches(text).count()),
+            };
+            return (format!("/{text}"), count);
+        }
         let mut right = String::new();
         if self.slideshow_running {
             right += &format!("{}s | ", self.slideshow_delay);
@@ -404,6 +428,25 @@ impl Viewer {
         self.take()
     }
 
+    /// A preview of the image [`Effect::Load`] asked for came ahead of it, which is `size` large:
+    /// the window fits the image, and the view places it, as they will for the image itself. No
+    /// effects where the viewer waits for no new image, and the preview shows nothing.
+    pub fn preview(&mut self, size: Size) -> Vec<Effect> {
+        if self.pending.as_ref().is_none_or(|p| p.reload) {
+            return Vec::new();
+        }
+        self.previewed = Some(size);
+        self.emit(Effect::FitWindow);
+        let size = self.display_size().unwrap_or_default();
+        self.viewport.set_image_size(size, true);
+        if let Some(zoom) = self.start_zoom.take() {
+            self.viewport.set_zoom(zoom, None);
+        }
+        self.emit(Effect::Redraw(Part::Image));
+        self.emit(Effect::Redraw(Part::View));
+        self.take()
+    }
+
     /// The answer to [`Effect::Load`]: the image, or why it did not load, which the error
     /// text names. An answer to a request the viewer has moved past changes nothing.
     pub fn loaded(&mut self, request: u64, image: Result<ImageInfo, LoadError>) -> Vec<Effect> {
@@ -432,13 +475,15 @@ impl Viewer {
             }
         };
         self.image = image.ok();
+        let previewed = self.previewed.take().is_some();
         let size = self.display_size().unwrap_or_default();
         if pending.reload {
             // a fit mode fits a file whose size changed, say one a key-handler turned
             let reset = size != self.viewport.image_size()
                 && self.viewport.scale_mode() != ScaleMode::Manual;
             self.viewport.set_image_size(size, reset);
-        } else {
+        } else if !previewed || size != self.viewport.image_size() {
+            // the view a preview had stays, zoomed or panned as it may be since
             self.emit(Effect::FitWindow);
             self.viewport.set_image_size(size, true);
         }
@@ -732,6 +777,7 @@ impl Viewer {
         self.flip_v = false;
         self.frame_index = 0;
         self.image = None;
+        self.previewed = None;
         let had_error = self.error_text.take().is_some();
         self.emit(Effect::CancelTimer(Timer::Reload));
         let path = self.request_load(false);
@@ -1050,7 +1096,7 @@ impl Viewer {
             self.files.clear(); // -o must not print what was just removed
             self.grid.set_count(0);
             self.mark_count = 0;
-            self.quit();
+            self.print_and_quit();
             return;
         }
         let current_removed = removed.contains(&self.current);
@@ -1070,7 +1116,13 @@ impl Viewer {
         }
     }
 
-    fn quit(&mut self) {
+    /// Quits as `q` does, whatever key does that.
+    pub fn quit(&mut self) -> Vec<Effect> {
+        self.print_and_quit();
+        self.take()
+    }
+
+    fn print_and_quit(&mut self) {
         let print = if self.options.output_marked && !self.marked_printed {
             self.files
                 .iter()
@@ -1123,6 +1175,61 @@ impl Viewer {
 
     // MARK: key bindings
 
+    // The files after the current one whose names hold `text`, whatever its case, from the first
+    // file on again after the last, the current one last.
+    fn matches(&self, text: &str) -> impl Iterator<Item = usize> {
+        let (text, count) = (text.to_lowercase(), self.files.len());
+        (1..=count)
+            .map(move |step| (self.current + step) % count)
+            .filter(move |&i| self.files[i].name().to_lowercase().contains(&text))
+    }
+
+    // Opens or closes the text of `/`, for which a hidden bar shows.
+    fn set_find(&mut self, find: Option<String>) {
+        let visible = self.bar_visible();
+        self.find = find;
+        if self.bar_visible() != visible {
+            self.emit(Effect::Layout);
+            self.emit(Effect::FitWindow);
+        }
+        self.emit(Effect::Redraw(Part::Bar));
+    }
+
+    // A key while `/` takes text: Return goes to the next file it names, or with no text to the
+    // next one for the text before, and Escape closes it.
+    fn find_key(&mut self, mut text: String, k: &Keystroke) {
+        let mut chars = k.key.chars();
+        match k.key.as_str() {
+            "Escape" => return self.set_find(None),
+            "Return" | "KP_Enter" => {
+                self.set_find(None);
+                if !text.is_empty() {
+                    self.found = text;
+                }
+                let next = self.matches(&self.found).next();
+                match next.filter(|_| !self.found.is_empty()) {
+                    Some(i) if i != self.current => self.set_current(i),
+                    Some(_) => {}
+                    None => self.emit(Effect::Beep),
+                }
+                return;
+            }
+            "BackSpace" => {
+                if text.pop().is_none() {
+                    return self.set_find(None);
+                }
+            }
+            _ => {
+                if let (Some(c), None) = (chars.next(), chars.next())
+                    && !c.is_control()
+                {
+                    text.push(c);
+                }
+            }
+        }
+        self.set_find(Some(text));
+    }
+
     fn handle(&mut self, k: &Keystroke) -> bool {
         if self.prefix_external {
             self.prefix_external = false;
@@ -1132,6 +1239,19 @@ impl Viewer {
             }
             return true;
         }
+        if let Some(text) = self.find.clone() {
+            // one with Control types nothing, and C-c still quits in a terminal
+            if !k.ctrl {
+                self.find_key(text, k);
+            }
+            return !k.ctrl;
+        }
+        let mapped = self.keys.iter().rev().find(|(key, _)| key == k).cloned();
+        let k = match &mapped {
+            Some((_, Some(does))) => does,
+            Some((_, None)) => return false,
+            None => k,
+        };
         if k.ctrl {
             match k.key.as_str() {
                 "x" => self.prefix_external = true,
@@ -1166,7 +1286,8 @@ impl Viewer {
                     self.go(-1);
                 }
             }
-            "q" => self.quit(),
+            "q" => self.print_and_quit(),
+            "/" => self.set_find(Some(String::new())),
             "Q" => {
                 // pick-quit: the current file instead of the marks
                 let print = self
@@ -2380,6 +2501,92 @@ mod tests {
             -320.0,
             "the new file shows centered, not at the old pan"
         );
+    }
+
+    #[test]
+    fn a_preview_places_the_image_that_comes_after_it() {
+        let mut v = started(Options::default(), 3);
+        let request = load_request(&v.key(&Keystroke::new("j")).unwrap());
+        let size = Size {
+            width: 4000.0,
+            height: 3000.0,
+        };
+        assert!(v.preview(size).contains(&Effect::FitWindow));
+        assert_eq!(v.fitted_size(), Some(size));
+        assert!(v.image().is_none() && v.awaited() == Some(request));
+        // zoomed and turned meanwhile, the image takes the view as it is
+        v.key(&Keystroke::new("="));
+        v.key(&Keystroke::new(">"));
+        let view = v.viewport().clone();
+        let fx = v.loaded(request, Ok(ImageInfo { size, ..still() }));
+        assert!(!fx.contains(&Effect::FitWindow));
+        assert_eq!(v.viewport().image_rect(), view.image_rect());
+        assert_eq!(v.viewport().image_size().width, 3000.0);
+        // with nothing awaited, and for a reload, which keeps the image shown, it is no news
+        assert_eq!(v.preview(size), []);
+        v.key(&Keystroke::new("r"));
+        assert_eq!(v.preview(size), []);
+    }
+
+    #[test]
+    fn slash_goes_to_the_next_file_whose_name_holds_the_text() {
+        let named = ["Cat.png", "dog.png", "cat2.png", "bird.png"];
+        let files = named.map(|name| FileEntry::new(PathBuf::from("/cats").join(name)));
+        let mut v = Viewer::new(Options::default(), files.to_vec());
+        let fx = v.start();
+        answer(&mut v, fx);
+        let typed = |v: &mut Viewer, keys: &[&str]| -> Vec<Effect> {
+            keys.iter().flat_map(|key| press(v, key)).collect()
+        };
+        // the hidden bar shows for the text, and q and / are text there
+        assert!(!v.bar_visible());
+        let fx = typed(&mut v, &["/"]);
+        assert!(v.finding() && v.bar_visible() && fx.contains(&Effect::Layout));
+        assert_eq!(v.key(&Keystroke::ctrl("c")), None, "a terminal quits on it");
+        typed(&mut v, &["q", "/", "BackSpace", "BackSpace", "A", "T"]);
+        assert_eq!(
+            v.status_text(),
+            ("/AT".to_owned(), "2 found".to_owned()),
+            "the folder's name counts for nothing"
+        );
+        typed(&mut v, &["Return"]);
+        assert_eq!(
+            (v.current(), v.finding(), v.bar_visible()),
+            (2, false, false)
+        );
+        // no text looks for the last again, past the end of the list
+        typed(&mut v, &["/", "Return"]);
+        assert_eq!(v.current(), 0);
+        // Escape and BackSpace with nothing left close it, and a name no file has beeps
+        for keys in [&["/", "d", "Escape"][..], &["/", "BackSpace"]] {
+            typed(&mut v, keys);
+            assert_eq!((v.current(), v.finding()), (0, false));
+        }
+        assert_eq!(beeps(&typed(&mut v, &["/", "x", "Return"])), 1);
+        assert_eq!(v.current(), 0);
+    }
+
+    #[test]
+    fn the_config_s_keys_act_as_the_keys_they_name() {
+        let text = "[keys]\nn = 'j'\nj = 'k'\n'C-d' = 'C-j'\nF1 = 'G'\nq = ''\n";
+        let (config, warnings) = Config::parse(text);
+        assert_eq!(warnings, [""; 0]);
+        let mut v = started_with(Options::default(), &config, 5);
+        press(&mut v, "n");
+        assert_eq!(v.current(), 1, "n goes forward, though j goes back");
+        press(&mut v, "j");
+        assert_eq!(v.current(), 0);
+        press(&mut v, "F1");
+        assert_eq!(v.current(), 4);
+        assert_eq!(v.key(&Keystroke::new("q")), None, "q does nothing");
+        assert!(
+            matches!(v.quit()[..], [Effect::Quit { .. }]),
+            "as a window's close"
+        );
+        // typed text and the key-handler's key stay as they are
+        press(&mut v, "/");
+        press(&mut v, "n");
+        assert_eq!(v.status_text().0, "/n");
     }
 
     #[test]

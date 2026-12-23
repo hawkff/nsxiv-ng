@@ -248,6 +248,10 @@ impl Edit {
         };
         let mut target = frame.as_mut();
         draw_all(&mut target, transform, &all, &mut scene, text);
+        // what the crop leaves out
+        if let Some(area) = crop_area(&all, &self.base) {
+            dim_around(&mut target, transform, &self.base, [area.to_rect()]);
+        }
         let selected = (self.selection).and_then(|id| all.iter().find(|a| a.id == id));
         if let Some(a) = selected {
             draw_selection(
@@ -319,7 +323,8 @@ impl Edit {
             .unwrap_or_else(|| Pixmap::new(1, 1).expect("a pixel"))
     }
 
-    /// The base with every annotation drawn at its own size: what is saved and copied.
+    /// The base with every annotation drawn at its own size, cut to the crop: what is saved and
+    /// copied.
     pub fn flattened(&mut self, text: &mut Text) -> RgbaImage {
         let mut pixmap = self.base.clone();
         let budget = if self.drawn.unbounded {
@@ -343,7 +348,43 @@ impl Edit {
             &mut scene,
             text,
         );
-        RgbaImage::from_pixmap(pixmap)
+        let cut = crop_area(&self.annotations, &self.base).and_then(|area| pixmap.clone_rect(area));
+        RgbaImage::from_pixmap(cut.unwrap_or(pixmap))
+    }
+}
+
+/// What the last crop among `annotations` keeps of `base`, in whole pixels: the nearest to its
+/// edges. None without one, or for one that holds no pixel.
+pub(crate) fn crop_area(annotations: &[Annotation], base: &Pixmap) -> Option<IntRect> {
+    let crop = annotations.iter().rfind(|a| a.tool == Tool::Crop)?;
+    let r = crop.rect();
+    let edge = |v: f64, size: u32| v.round().clamp(0.0, f64::from(size)) as i32;
+    IntRect::from_ltrb(
+        edge(r.x, base.width()),
+        edge(r.y, base.height()),
+        edge(r.max_x(), base.width()),
+        edge(r.max_y(), base.height()),
+    )
+}
+
+/// Dims the image but for `clear`, even-odd: where two of them overlap, it dims again.
+fn dim_around(
+    target: &mut PixmapMut,
+    transform: Transform,
+    base: &Pixmap,
+    clear: impl IntoIterator<Item = Rect>,
+) {
+    let mut path = PathBuilder::new();
+    let (w, h) = (base.width() as f32, base.height() as f32);
+    let image = Rect::from_xywh(0.0, 0.0, w, h).expect("a base");
+    path.push_rect(image);
+    // the part off the image would fill, not clear, around it on screen
+    for r in clear.into_iter().filter_map(|r| r.intersect(&image)) {
+        path.push_rect(r);
+    }
+    if let Some(path) = path.finish() {
+        let dim = paint(Color::from_rgba(0.0, 0.0, 0.0, 0.55).expect("a color"));
+        target.fill_path(&path, &dim, FillRule::EvenOdd, transform, None);
     }
 }
 
@@ -360,21 +401,12 @@ fn draw_all(
         .filter(|a| a.tool == Tool::Spotlight)
         .collect();
     if !spots.is_empty() {
-        // the image less each spot, even-odd: where two spots overlap, it dims again
-        let mut path = PathBuilder::new();
-        let (w, h) = (scene.base.width() as f32, scene.base.height() as f32);
-        let image = Rect::from_xywh(0.0, 0.0, w, h).expect("a base");
-        path.push_rect(image);
-        for spot in spots {
-            // the part off the image would fill, not clear, around it on screen
-            if let Some(r) = rect(spot).and_then(|r| r.intersect(&image)) {
-                path.push_rect(r);
-            }
-        }
-        if let Some(path) = path.finish() {
-            let dim = paint(Color::from_rgba(0.0, 0.0, 0.0, 0.55).expect("a color"));
-            target.fill_path(&path, &dim, FillRule::EvenOdd, transform, None);
-        }
+        dim_around(
+            target,
+            transform,
+            scene.base,
+            spots.into_iter().filter_map(rect),
+        );
     }
     for a in annotations {
         draw(target, transform, a, scene, text);
@@ -596,7 +628,8 @@ fn draw(
             dashed.dash = StrokeDash::new(vec![6.0, 4.0], 0.0);
             target.stroke_path(&dashed_rect(r), &solid, &dashed, transform, None);
         }
-        Tool::Select => {}
+        // drawn over all the others
+        Tool::Select | Tool::Crop => {}
     }
 }
 
@@ -1050,6 +1083,44 @@ mod tests {
         let background = rgb(200, 200, 200);
         edit.draw(&mut canvas, 1.0, &mut text(), background, Rgb(0, 0, 255));
         assert_eq!(pixels[24 * 104 + 12], background);
+    }
+
+    #[test]
+    fn the_last_crop_cuts_the_flattened_image_to_whole_pixels_of_it() {
+        let (mut edit, rgba) = edit_of(64, 48, noise);
+        let mut text = text();
+        let cut = |x: usize, y: usize, w: usize, h: usize| -> Vec<u8> {
+            let row = |y: usize| &rgba[(y * 64 + x) * 4..(y * 64 + x + w) * 4];
+            (y..y + h).flat_map(row).copied().collect()
+        };
+        edit.annotations = vec![
+            shape(1, Tool::Crop, (0.0, 0.0), (5.0, 5.0)),
+            // dragged up and left, between pixels, and past the image's right edge
+            shape(2, Tool::Crop, (90.0, 30.4), (39.6, 10.2)),
+        ];
+        let flat = edit.flattened(&mut text);
+        assert_eq!((flat.width, flat.height), (24, 20));
+        assert_eq!(flat.rgba, cut(40, 10, 24, 20));
+        edit.annotations.pop();
+        assert_eq!(edit.flattened(&mut text).rgba, cut(0, 0, 5, 5));
+        // on screen the rest dims, and what it keeps stays
+        edit.resize(Size {
+            width: 64.0,
+            height: 48.0,
+        });
+        let mut pixels = vec![0; 64 * 48];
+        let mut canvas = nsxiv_ng_render::Canvas::new(&mut pixels, 64, 48).unwrap();
+        edit.draw(&mut canvas, 1.0, &mut text, rgb(0, 0, 0), Rgb(0, 0, 255));
+        let shown = |x: usize, y: usize| {
+            let at = (y * 64 + x) * 4;
+            (
+                pixels[y * 64 + x],
+                rgb(rgba[at], rgba[at + 1], rgba[at + 2]),
+            )
+        };
+        let ((kept, was), (dimmed, before)) = (shown(2, 2), shown(20, 20));
+        assert_eq!(kept, was);
+        assert_ne!(dimmed, before);
     }
 
     #[test]

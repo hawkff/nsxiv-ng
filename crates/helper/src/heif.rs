@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 
 use nsxiv_ng_decode::{DecodeError, Image};
 
+use crate::OnPreview;
+
 // heif_colorspace_RGB, heif_chroma_interleaved_RGBA and heif_channel_interleaved
 const RGB: c_int = 1;
 const RGBA: c_int = 11;
@@ -191,8 +193,14 @@ fn check(error: HeifError) -> Result<(), DecodeError> {
 
 /// Decodes a HEIC or AVIF file's primary image as straight-alpha RGBA in sRGB, refusing one
 /// whose decode would pass `max_bytes`. With a `side`, the smallest thumbnail embedded in the
-/// file that covers it and has the image's aspect ratio decodes instead, where there is one.
-pub(crate) fn decode(file: File, max_bytes: u64, side: u32) -> Result<Image, DecodeError> {
+/// file that covers it and has the image's aspect ratio decodes instead, where there is one;
+/// without, one of a large image goes to `preview` first.
+pub(crate) fn decode(
+    file: File,
+    max_bytes: u64,
+    side: u32,
+    preview: OnPreview,
+) -> Result<Image, DecodeError> {
     let lib = LIBHEIF
         .get()
         .and_then(Option::as_ref)
@@ -230,12 +238,43 @@ pub(crate) fn decode(file: File, max_bytes: u64, side: u32) -> Result<Image, Dec
             release: lib.handle_release,
         };
         check((lib.primary_image)(context.pointer, &mut primary.pointer))?;
-        let thumbnail = (side > 0)
-            .then(|| thumbnail(lib, primary.pointer, side))
-            .flatten();
-        let handle = thumbnail.as_ref().unwrap_or(&primary).pointer;
+        let thumbnail = |side| thumbnail(lib, primary.pointer, side);
+        if side > 0 {
+            let handle = thumbnail(side);
+            return pixels(lib, handle.as_ref(), &primary, max_bytes, data.len());
+        }
+        // an image refused for its size gets no preview, nor does one whose thumbnail fails
+        let size = dimensions(lib, primary.pointer);
+        if crate::previewed(size)
+            && peak(size.0, size.1, data.len()) <= max_bytes
+            && let Some(handle) = thumbnail(PREVIEW_SIDE)
+            && let Ok(image) = pixels(lib, Some(&handle), &primary, max_bytes, data.len())
+        {
+            preview(size, image);
+        }
+        pixels(lib, None, &primary, max_bytes, data.len())
+    }
+}
+
+/// The longer side a thumbnail has at least to stand in for the whole image a moment.
+const PREVIEW_SIDE: u32 = 160;
+
+// The pixels of `thumbnail`, one of `primary`'s, else of `primary` itself, from a file of
+// `file` bytes.
+//
+// SAFETY: the caller passes live handles from libheif, whose context and data live too
+unsafe fn pixels(
+    lib: &Libheif,
+    thumbnail: Option<&Owned>,
+    primary: &Owned,
+    max_bytes: u64,
+    file: usize,
+) -> Result<Image, DecodeError> {
+    let handle = thumbnail.unwrap_or(primary).pointer;
+    // SAFETY: the handles are live, and the image and its plane live until this returns
+    unsafe {
         let (width, height) = dimensions(lib, handle);
-        if peak(width, height, data.len()) > max_bytes {
+        if peak(width, height, file) > max_bytes {
             return Err(DecodeError::TooLarge {
                 size: Some((width, height)),
             });
@@ -276,7 +315,7 @@ pub(crate) fn decode(file: File, max_bytes: u64, side: u32) -> Result<Image, Dec
         if plane.is_null() || width == 0 || height == 0 || stride < row {
             return Err(DecodeError::Unreadable("no interleaved plane".to_owned()));
         }
-        if peak(width as u32, height as u32, data.len()) > max_bytes {
+        if peak(width as u32, height as u32, file) > max_bytes {
             return Err(DecodeError::TooLarge {
                 size: Some((width as u32, height as u32)),
             });
@@ -364,21 +403,12 @@ unsafe fn thumbnail(lib: &Libheif, primary: Opaque, side: u32) -> Option<Owned> 
     }
 }
 
-// Which of the thumbnail sizes is the smallest that covers `side` and has the image's aspect
-// ratio, to within a pixel, so a thumbnail turned or cropped otherwise than the image never
-// stands in for it.
-fn smallest_covering(
-    (width, height): (u32, u32),
-    side: u32,
-    sizes: &[(u32, u32)],
-) -> Option<usize> {
-    let skew = |w: u32, h: u32| {
-        (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width))
-    };
+// Which of the thumbnail sizes is the smallest that covers `side` and has the image's shape.
+fn smallest_covering(image: (u32, u32), side: u32, sizes: &[(u32, u32)]) -> Option<usize> {
     sizes
         .iter()
         .enumerate()
-        .filter(|&(_, &(w, h))| w.max(h) >= side && skew(w, h) <= u64::from(width.max(height)))
+        .filter(|&(_, &(w, h))| w.max(h) >= side && crate::same_shape((w, h), image))
         .min_by_key(|&(_, &(w, h))| u64::from(w) * u64::from(h))
         .map(|(i, _)| i)
 }

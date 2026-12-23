@@ -8,7 +8,8 @@
 # file's name as its title, fit itself to the image, show the first image at 100% and the
 # turned one fitted again, take AltGr and the key left of Z on Xvfb's pc105 layout as | and
 # flip the image, the grid must take the starting 800x600 back, and the key-handler and -o
-# must get the two marked files. The server must send the viewer no error. A viewer whose
+# must get the two marked files. Text typed after / must go to the file it names, and a key of
+# the config's must act as the one it stands for. The server must send the viewer no error. A viewer whose
 # server then goes away must say so in one line and end with status 1. Mode "openbox" runs
 # Openbox, which centers a new window in the free screen by the size it maps at: the first
 # window must stay centered, leaving fullscreen must fit the window to the image shown then, or
@@ -355,6 +356,27 @@ xdotool key q
 wait "$viewer" || fail "the viewer of the pans did not end with status 0 on q"
 viewer=
 echo "x11 $mode: the frame the pans moved is the frame drawn whole"
+
+# / and typed text go to the file whose name holds it, and a key the config names acts as
+# another: n as k, back to the file before
+printf '[keys]\nn = "k"\n' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+timeout 60 "$bin" "$pics" 2>"$pics/stderr" &
+viewer=$!
+find_window
+sleep 1
+named() { [ "$(xdotool getwindowname "$window")" = "$1" ]; }
+xdotool mousemove 40 40 key slash
+xdotool type --delay 50 DETail
+xdotool key Return
+within 50 named 5-detail.png || fail "/ went to $(xdotool getwindowname "$window")"
+[ "$(window_size)" = 640x400 ] || fail "the bar of / left the window at $(window_size)"
+xdotool key n
+sleep 1
+named 5-detail.png && fail "the key n of the config did nothing"
+xdotool key q
+wait "$viewer" || fail "the viewer of / did not end with status 0 on q"
+viewer=
+echo "x11 $mode: / found 5-detail.png, and the config's key left it"
 
 # a viewer whose server goes away says so, and ends with status 1; one that stays ends with
 # its timeout, after the trap

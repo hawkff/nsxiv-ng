@@ -364,7 +364,7 @@ fn decode_open(
     let linear = matches!(kind, Kind::Image(ImageFormat::OpenExr | ImageFormat::Hdr));
     let may_animate = matches!(
         kind,
-        Kind::Image(ImageFormat::Gif | ImageFormat::Png | ImageFormat::WebP)
+        Kind::Image(ImageFormat::Gif | ImageFormat::Png | ImageFormat::WebP) | Kind::JpegXl
     );
     // metadata a decoder cannot read leaves the pixels as stored
     let icc = decoder.icc_profile().ok().flatten();

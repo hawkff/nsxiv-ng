@@ -78,6 +78,25 @@ pub fn draw(
     placed.covers(image, view, (width, height))
 }
 
+/// Draws `image`, a smaller one of the image the viewport places, stretched to where that shows,
+/// turned.
+pub fn draw_stretched(
+    canvas: &mut Canvas,
+    image: &Image,
+    view: &Viewport,
+    turn: Turn,
+    colors: Option<&Colors>,
+    scale: f64,
+) {
+    let r = view.image_rect();
+    let pixels = |v: f64| (v * scale).round() as i64;
+    // the viewport counts y upward, the canvas downward
+    let origin = (pixels(r.x), i64::from(canvas.height()) - pixels(r.max_y()));
+    let size = (pixels(r.width).max(1), pixels(r.height).max(1));
+    let region = (origin.0, origin.1, size.0, size.1);
+    blit(canvas, image, turn, region, (origin, size), true, colors);
+}
+
 /// Draws the part of the image [`draw`] draws, not whole, that lies in `clip` (x, y, width,
 /// height) of the canvas, those pixels exactly as [`draw`] gives them, and leaves the rest of
 /// the canvas as it is.

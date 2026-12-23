@@ -14,7 +14,7 @@ use image::codecs::webp::WebPDecoder;
 use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, Limits};
 
-use crate::{Image, to_srgb};
+use crate::{Image, jpegxl, to_srgb};
 
 mod compose;
 
@@ -242,7 +242,11 @@ fn open(path: &Path, max_bytes: u64) -> Option<Opened> {
     // one handle for the metadata and the frames, so a file swapped in between cannot slip by
     let mut file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.try_clone().ok()?);
-    let format = image::guess_format(reader.fill_buf().ok()?).ok()?;
+    let start = reader.fill_buf().ok()?;
+    if jpegxl::is_jxl(start) {
+        return open_jxl(reader, max_bytes);
+    }
+    let format = image::guess_format(start).ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(max_bytes);
     // the bytes of each sample an APNG's frames decode to, 2 at 16 bits
@@ -316,6 +320,27 @@ fn open(path: &Path, max_bytes: u64) -> Option<Opened> {
     };
     Some(Opened {
         frames,
+        orientation,
+        icc,
+        frame_bytes,
+    })
+}
+
+// JPEG XL's frames, which its decoder composes and turns itself.
+fn open_jxl(reader: BufReader<File>, max_bytes: u64) -> Option<Opened> {
+    let mut decoder = jpegxl::JxlDecoder::new(reader, max_bytes).ok()?;
+    if !decoder.is_animated() {
+        return None;
+    }
+    let ((width, height), orientation, icc) = metadata(&mut decoder);
+    let frame_bytes = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    // the frame being decoded and up to four kept for those after it, four floats a pixel each,
+    // then the frame's samples and its RGBA
+    if frame_bytes.saturating_mul(5 * 4 + 2) > max_bytes {
+        return None;
+    }
+    Some(Opened {
+        frames: Frames::new(Box::new(decoder)),
         orientation,
         icc,
         frame_bytes,
@@ -443,6 +468,7 @@ mod tests {
         const G: [u8; 4] = [0, 255, 0, 255];
         const B: [u8; 4] = [0, 0, 255, 255];
         const W: [u8; 4] = [255; 4];
+        const BLACK: [u8; 4] = [0, 0, 0, 255];
         const CLEAR: [u8; 4] = [0; 4];
         // white at half alpha over red
         const PINK: [u8; 4] = [255, 128, 128, 255];
@@ -485,6 +511,26 @@ mod tests {
                     [G, R, R, R],
                     [G, R, B, CLEAR],
                     [G, PINK, CLEAR, CLEAR],
+                ],
+            ),
+            // the APNG as JPEG XL, whose decoder composes the frames
+            (
+                "disposal.jxl",
+                [
+                    [R, R, R, R],
+                    [G, R, R, R],
+                    [CLEAR, B, CLEAR, R],
+                    [CLEAR, CLEAR, R, PINK],
+                ],
+            ),
+            // and one of grays, which it gives as gray and alpha
+            (
+                "gray-frames.jxl",
+                [
+                    [W, W, W, W],
+                    [BLACK, W, W, W],
+                    [BLACK, BLACK, W, W],
+                    [BLACK, BLACK, BLACK, W],
                 ],
             ),
         ];
