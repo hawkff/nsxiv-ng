@@ -269,6 +269,20 @@ pub fn needs_helper(file: &mut File, path: &Path) -> std::io::Result<Option<Help
     })
 }
 
+/// Whether the SVG in the file may hold text, which takes the fonts to draw. One that is large,
+/// compressed or declares entities, which may spell it otherwise, counts as if it did. The file
+/// is read from where it stands, and left there.
+pub fn svg_may_hold_text(file: &mut File) -> std::io::Result<bool> {
+    const MOST: u64 = 4 << 20;
+    let at = file.stream_position()?;
+    let mut svg = Vec::new();
+    (&mut *file).take(MOST).read_to_end(&mut svg)?;
+    file.seek(std::io::SeekFrom::Start(at))?;
+    let plain = svg.len() < MOST as usize
+        && str::from_utf8(&svg).is_ok_and(|svg| !svg.contains("text") && !svg.contains("<!ENTITY"));
+    Ok(!plain)
+}
+
 /// Turns premultiplied RGBA into straight alpha, in place.
 pub fn unpremultiply(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
@@ -279,12 +293,6 @@ pub fn unpremultiply(rgba: &mut [u8]) {
             }
         }
     }
-}
-
-/// Converts RGBA rows tagged with an ICC profile to sRGB in place, as the decoders here do;
-/// a decoding helper calls it for pixels libheif gives.
-pub fn icc_to_srgb(rgba: &mut [u8], width: usize, icc: &[u8]) {
-    to_srgb(rgba, width, icc);
 }
 
 /// Converts RGBA rows in the color space that CICP code points name, as HEIF's nclx box does,
@@ -487,7 +495,7 @@ fn open<'a>(
     let mut start = Vec::with_capacity(START as usize);
     (&mut reader).take(START).read_to_end(&mut start)?;
     reader.rewind()?;
-    let kind = match kind_of(&start, path) {
+    let mut kind = match kind_of(&start, path) {
         Some(kind) => kind,
         None => Kind::Image(ImageFormat::from_path(path)?),
     };
@@ -526,7 +534,7 @@ fn open<'a>(
         Kind::Image(format) => {
             // JPEG stored as YCbCr straight into RGBA, any other as before
             if format == ImageFormat::Jpeg
-                && let jpeg::Opened::Rgba(mut decoder) = jpeg::open(&mut reader)?
+                && let Some(mut decoder) = jpeg::open(&mut reader)?
             {
                 decoder.set_limits(limits)?;
                 return Ok((Box::new(decoder), kind));
@@ -548,10 +556,8 @@ fn open<'a>(
         Kind::Heif => return Err(outside_helper("HEIF").into()),
         Kind::Psd(_) => {
             let decoder = psd::PsdDecoder::new(reader)?;
-            let kept = decoder.kept();
-            let mut decoder: Box<dyn ImageDecoder + 'a> = Box::new(decoder);
-            decoder.set_limits(limits)?;
-            return Ok((decoder, Kind::Psd(kept)));
+            kind = Kind::Psd(decoder.kept());
+            Box::new(decoder)
         }
         Kind::Icns(_) => match icns::largest(&mut reader).map_err(Opening::Decode)? {
             icns::Icon::Png(png) => {
@@ -564,18 +570,13 @@ fn open<'a>(
             // counted as a JPEG 2000 file is
             icns::Icon::Jpeg2000(jp2) => {
                 *data = jp2;
+                kind = Kind::Jpeg2000;
                 let settings = hayro_jpeg2000::DecodeSettings::default();
-                let mut decoder: Box<dyn ImageDecoder + 'a> = Box::new(
-                    hayro_jpeg2000::Image::new(data, &settings).map_err(ImageError::from)?,
-                );
-                decoder.set_limits(limits)?;
-                return Ok((decoder, Kind::Jpeg2000));
+                Box::new(hayro_jpeg2000::Image::new(data, &settings).map_err(ImageError::from)?)
             }
             icns::Icon::Rgba(pixels) => {
-                let kept = pixels.bytes();
-                let mut decoder: Box<dyn ImageDecoder + 'a> = Box::new(pixels);
-                decoder.set_limits(limits)?;
-                return Ok((decoder, Kind::Icns(kept)));
+                kind = Kind::Icns(pixels.bytes());
+                Box::new(pixels)
             }
         },
         Kind::Xpm => Box::new(XpmDecoder::new(reader)?),
@@ -686,15 +687,20 @@ fn to_rgba8(image: DynamicImage, linear: bool) -> image::RgbaImage {
 }
 
 fn linear_to_srgb8(samples: &[f32], channels: usize) -> Vec<u8> {
-    let encode = |v: f32| {
-        let v = v.clamp(0.0, 1.0); // NaN clamps to NaN, which `as u8` turns into 0
-        let srgb = if v <= 0.003_130_8 {
-            12.92 * v
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        (srgb * 255.0).round() as u8
-    };
+    // a table, as a power for every sample is slow; it is off by one level at 1 value in 400
+    let curve: Vec<u8> = (0..=u16::MAX)
+        .map(|step| {
+            let v = f32::from(step) / 65535.0;
+            let srgb = if v <= 0.003_130_8 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            (srgb * 255.0).round() as u8
+        })
+        .collect();
+    // NaN clamps to NaN, which `as usize` turns into 0
+    let encode = |v: f32| curve[(v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize];
     samples
         .chunks_exact(channels)
         .flat_map(|p| {
@@ -721,7 +727,7 @@ fn turns(orientation: Orientation) -> bool {
 /// the pixels, and a gray one the levels of a gray image, which reaches here as RGBA with equal
 /// channels. A profile moxcms cannot read, or one of another kind, leaves the pixels as they
 /// are; a CMYK JPEG reaches here as RGB but keeps its CMYK profile, which would misread it.
-fn to_srgb(rgba: &mut [u8], width: usize, icc: &[u8]) {
+pub fn to_srgb(rgba: &mut [u8], width: usize, icc: &[u8]) {
     if let Ok(source) = ColorProfile::new_from_slice(icc) {
         convert(rgba, width, &source);
     }
@@ -737,6 +743,24 @@ fn convert(rgba: &mut [u8], width: usize, source: &ColorProfile) {
             else {
                 return;
             };
+            // most tagged photos carry sRGB itself, which changes no color: grays, and ramps of
+            // each channel alone, where the least of another shows, and beside half-bright
+            // others, so a wider gamut shows before it clips
+            if source.is_matrix_shaper() {
+                let probe: Vec<u8> = (0..=255)
+                    .flat_map(|v| {
+                        [0, 128].map(|o| [[v; 4], [v, o, o, 0], [o, v, o, 0], [o, o, v, 0]])
+                    })
+                    .flatten()
+                    .flatten()
+                    .collect();
+                let mut out = vec![0; probe.len()];
+                if transform.transform(&probe, &mut out).is_ok()
+                    && probe.iter().zip(&out).all(|(a, b)| a.abs_diff(*b) <= 1)
+                {
+                    return;
+                }
+            }
             // a row at a time, so the copy the transform reads from stays small
             let mut row = vec![0; width * 4];
             for pixels in rgba.chunks_exact_mut(width * 4) {
@@ -918,6 +942,19 @@ mod tests {
             "6,000 bytes held twice pass the cap"
         );
         assert!(decode(&path, 12_000).is_ok(), "and fit one twice as large");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_preview_that_runs_past_the_file_s_end_shows_what_is_there() {
+        // the strip says 100 bytes more than its JPEG, of which the file holds 50
+        let mut file = dng_around("jpeg-420.jpg", 100);
+        file.truncate(file.len() - 50);
+        let path = temp_file("past.dng", &file);
+        assert_eq!(
+            decode(&path, PLENTY).map(|i| (i.width, i.height)),
+            Ok((37, 23))
+        );
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1515,7 +1552,7 @@ mod tests {
                 || image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
             let mut reader = std::io::Cursor::new(&bytes);
             let ours = match jpeg::open(&mut reader) {
-                Ok(jpeg::Opened::Rgba(mut decoder)) => {
+                Ok(Some(mut decoder)) => {
                     let profile = decoder.icc_profile().unwrap();
                     assert_eq!(profile, crate_decoder().icc_profile().unwrap(), "{name}");
                     let orientation = decoder.orientation().unwrap();
@@ -1530,7 +1567,7 @@ mod tests {
                         rgba.into_rgba8()
                     })
                 }
-                Ok(jpeg::Opened::Other) => {
+                Ok(None) => {
                     assert_eq!(reader.position(), 0, "{name}: left at its start");
                     old.push(name.clone());
                     ImageReader::with_format(reader, ImageFormat::Jpeg)
@@ -2066,6 +2103,23 @@ mod tests {
         assert!(
             rgba[4] > 205 && rgba[5] < 97 && rgba[7] == 77,
             "a P3 red is more saturated in sRGB, alpha kept: {rgba:?}"
+        );
+        let srgb = ColorProfile::new_srgb().encode().unwrap();
+        let ramp: Vec<u8> = (0..=255).flat_map(|v| [v, 255 - v, v / 2, 255]).collect();
+        let mut same = ramp.clone();
+        to_srgb(&mut same, 256, &srgb);
+        assert_eq!(same, ramp, "sRGB's own profile changes nothing");
+        // green a trace nearer red, which shows only where a color has no red
+        let mut near = ColorProfile::new_srgb();
+        let (red, green) = (near.red_colorant, near.green_colorant);
+        near.green_colorant.x = green.x + 0.0015 * red.x;
+        near.green_colorant.y = green.y + 0.0015 * red.y;
+        near.green_colorant.z = green.z + 0.0015 * red.z;
+        let mut pixel = [0, 255, 0, 255];
+        to_srgb(&mut pixel, 1, &near.encode().unwrap());
+        assert!(
+            pixel[0] > 1,
+            "a profile near sRGB still converts: {pixel:?}"
         );
         let before = rgba.clone();
         to_srgb(&mut rgba, 2, b"no profile");

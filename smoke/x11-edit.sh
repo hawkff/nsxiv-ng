@@ -7,7 +7,8 @@
 # the image, its pixels those of the copy after Control-z. A 3200x2400 image of noise, whose
 # PNG is larger than the server's largest request, must come through CLIPBOARD too, by INCR,
 # its pixels those of the image. Space held while a rectangle is drawn, then let go while the
-# focus is elsewhere, must count as up once the focus is back. The bar, which starts hidden,
+# focus is elsewhere, must count as up once the focus is back. A pencil stroke must keep the
+# points that queue while the viewer is busy. The bar, which starts hidden,
 # is shown with b before an edit whose coordinates are the image's. Every wait is bounded.
 #
 # runs on: debian arch
@@ -19,17 +20,8 @@ pics=$(mktemp -d)
 xvfb=
 viewer=
 helper=
-# process $1 ends within 5 seconds of a TERM, else is killed, and is waited for
-stop() {
-    kill "$1" 2>/dev/null || return 0
-    for _ in $(seq 50); do
-        kill -0 "$1" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill -9 "$1" 2>/dev/null || true
-    wait "$1" 2>/dev/null || true
-}
-trap '[ -z "$viewer" ] || stop "$viewer"; [ -z "$helper" ] || stop "$helper"; [ -z "$xvfb" ] || stop "$xvfb"; rm -rf "$pics"' EXIT
+. "$(dirname "$0")/lib/run.sh"
+trap 'finish $viewer $helper $xvfb; rm -rf "$pics"' EXIT
 trap 'exit 1' HUP INT TERM
 # xdotool, ended where the server stops answering
 xdo() { timeout 10 xdotool "$@"; }
@@ -39,21 +31,7 @@ fail() {
     exit 1
 }
 
-
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$pics/display" 2>"$pics/xvfb.log" &
-xvfb=$!
-for _ in $(seq 100); do
-    [ -s "$pics/display" ] && break
-    sleep 0.1
-done
-[ -s "$pics/display" ] || fail "Xvfb did not start: $(cat "$pics/xvfb.log")"
-DISPLAY=:$(cat "$pics/display")
-export DISPLAY
-unset WAYLAND_DISPLAY
-for _ in $(seq 100); do
-    xdo getdisplaygeometry >/dev/null 2>&1 && break
-    sleep 0.1
-done
+start_xvfb 1280x800
 export XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache"
 
 # opens image $1, and waits for its window to show; with no window manager it is at 0,0
@@ -101,12 +79,8 @@ $(timeout 2 xclip -selection clipboard -t TARGETS -o 2>&1 | paste -sd ' ')"
 }
 # the viewer ends within 10 seconds, with status 0
 quits() {
-    for _ in $(seq 100); do
-        kill -0 "$viewer" 2>/dev/null || break
-        sleep 0.1
-    done
-    ! kill -0 "$viewer" 2>/dev/null || fail "the viewer did not quit on q"
-    wait "$viewer" || fail "the viewer ended with status $?"
+    ended "$viewer" 10 || fail "the viewer did not quit on q"
+    [ "$status" -eq 0 ] || fail "the viewer ended with status $status"
     viewer=
 }
 . "$(dirname "$0")/lib/edit.sh"
@@ -147,11 +121,7 @@ words=$(differ "$pics/copy.png[120x40+300+262]" "$pics/undone.png[120x40+300+262
 echo "x11-edit: the copy is a PNG of $size with the rectangle, and the words in $words pixels"
 # w saves the edit beside the image, and shows it next
 xdo key w
-for _ in $(seq 50); do
-    [ -s "$pics/plain-edit.png" ] && break
-    sleep 0.1
-done
-[ -s "$pics/plain-edit.png" ] || fail "w saved no plain-edit.png"
+within 50 [ -s "$pics/plain-edit.png" ] || fail "w saved no plain-edit.png"
 saved=$(magick identify -format '%wx%h' "$pics/plain-edit.png")
 [ "$saved" = 640x400 ] || fail "the saved edit is $saved, not 640x400"
 off=$(differ "$pics/plain-edit.png" "$pics/undone.png")
@@ -199,11 +169,28 @@ paste_png "$pics/space.png"
 holds "$pics/space.png" 'p{170,140}.r > 0.9 && p{170,140}.g < 0.4' ||
     fail "after space came up with the focus elsewhere, the drag moved the rectangle on"
 echo "x11-edit: space up with the focus elsewhere, the drag resized the rectangle again"
+# a pencil stroke whose points queue up while the viewer is busy, here stopped, keeps them all:
+# it goes down to 400,300 between its ends, where the copy before has nothing
+xdo key p
+xdo mousemove 300 50 mousedown 1
+sleep 0.2
+pkill -STOP -P "$viewer"
+xdo mousemove 400 300 mousemove 500 50
+pkill -CONT -P "$viewer"
+sleep 0.2
+xdo mouseup 1
+sleep 0.3
+xdo key ctrl+c
+sleep 0.5
+paste_png "$pics/pencil.png"
+corner=$(differ "$pics/pencil.png[3x160+399+150]" "$pics/space.png[3x160+399+150]")
+[ "$corner" -gt 0 ] 2>/dev/null || fail "the pencil's stroke lost the points that queued"
+echo "x11-edit: the pencil's stroke kept the points that queued, $corner pixels at its corner"
 xdo key q
 sleep 0.3
 xdo key q
 quits
-stop "$helper"
+finish "$helper"
 helper=
 
 # the noise's PNG, larger than a request the server takes, comes by INCR

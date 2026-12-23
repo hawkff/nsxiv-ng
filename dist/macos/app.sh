@@ -10,6 +10,9 @@
 # Apple silicon and for Intel and joined with lipo, in the release folder of
 # universal-apple-darwin.
 set -eu
+# a relative DIR is the caller's, so it is resolved before the script changes folder
+out=${1:-}
+case $out in '' | /*) ;; *) out=$PWD/$out ;; esac
 cd "$(dirname "$0")/../.."
 
 identifier=${NSXIV_NG_BUNDLE_ID:-io.github.hawkff.nsxiv-ng}
@@ -34,7 +37,7 @@ else
 	# the build's folder, under the target's triple where one is set
 	release=$target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release
 fi
-out=${1:-$release}
+out=${out:-$release}
 app=$out/nsxiv-ng.app
 
 rm -rf "$app"

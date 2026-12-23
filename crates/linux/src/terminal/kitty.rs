@@ -72,23 +72,20 @@ pub fn pixel_file(frame: &[u32], alpha: bool) -> Vec<u8> {
 }
 
 /// The command that sends a pixel file of `width × height` pixels, RGB or RGBA with `alpha`,
-/// with `keys` before its own. The terminal deletes a `temporary` file once it read it (t=t),
-/// which it does only for a file in a temporary directory whose path holds
-/// `tty-graphics-protocol`; it leaves any other (t=f).
+/// with `keys` before its own. The terminal deletes the file once it read it (t=t), which it
+/// does only in a temporary directory whose path holds `tty-graphics-protocol`.
 pub fn kitty_file(
     path: &Path,
     keys: &str,
     width: u32,
     height: u32,
     alpha: bool,
-    temporary: bool,
     tmux: bool,
 ) -> String {
     let format = if alpha { 32 } else { 24 };
-    let medium = if temporary { 't' } else { 'f' };
     let file = BASE64_STANDARD.encode(path.as_os_str().as_encoded_bytes());
     command(
-        &format!("{keys},f={format},s={width},v={height},t={medium},q=2;{file}"),
+        &format!("{keys},f={format},s={width},v={height},t=t,q=2;{file}"),
         tmux,
     )
 }
@@ -287,12 +284,12 @@ mod tests {
         let path = Path::new("/tmp/tty-graphics-protocol-nsxiv-a/7");
         let file = BASE64_STANDARD.encode("/tmp/tty-graphics-protocol-nsxiv-a/7");
         assert_eq!(
-            kitty_file(path, "a=T,i=7,p=1", 3, 1, false, true, false),
+            kitty_file(path, "a=T,i=7,p=1", 3, 1, false, false),
             format!("\x1b_Ga=T,i=7,p=1,f=24,s=3,v=1,t=t,q=2;{file}\x1b\\")
         );
         assert_eq!(
-            kitty_file(path, "a=t,i=7", 3, 1, true, false, false),
-            format!("\x1b_Ga=t,i=7,f=32,s=3,v=1,t=f,q=2;{file}\x1b\\")
+            kitty_file(path, "a=t,i=7", 3, 1, true, false),
+            format!("\x1b_Ga=t,i=7,f=32,s=3,v=1,t=t,q=2;{file}\x1b\\")
         );
     }
 

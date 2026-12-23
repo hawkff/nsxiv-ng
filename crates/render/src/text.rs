@@ -37,38 +37,55 @@ pub type MapFont = Arc<dyn Fn(&Path) -> Option<FontBytes> + Send + Sync>;
 pub struct Text {
     family: String,
     size: f64,
+    /// What [`Text::load`] starts, until it did.
+    load: Option<Box<dyn FnOnce() + Send>>,
     loading: Option<Receiver<fontdb::Database>>,
     fonts: Option<Fonts>,
     map: Option<MapFont>,
 }
 
 impl Text {
-    /// Starts loading the system's fonts, for text in `family` at `size` logical pixels.
-    /// `family` names an installed family, or `monospace`, `sans-serif` or `serif`; when it
+    /// [`Text::later`], with the fonts loading from now on.
+    pub fn new(family: &str, size: f64, ready: impl FnOnce() + Send + 'static) -> Text {
+        let mut text = Text::later(family, size, ready);
+        text.load();
+        text
+    }
+
+    /// Text in `family` at `size` logical pixels over the system's fonts, which load once
+    /// [`Text::load`] asks for them. `family` names an installed family, or `monospace`, `sans-serif` or `serif`; when it
     /// is not installed, an installed monospaced face serves. `ready` runs on the loading
     /// thread once the fonts have loaded, for the caller to draw again: until then
     /// [`Text::font`] gives None.
-    pub fn new(family: &str, size: f64, ready: impl FnOnce() + Send + 'static) -> Text {
+    pub fn later(family: &str, size: f64, ready: impl FnOnce() + Send + 'static) -> Text {
         let (loaded, loading) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("fonts".to_owned())
-            .spawn(move || {
-                let mut fonts = fontdb::Database::new();
-                fonts.load_system_fonts();
-                // fontdb's generic monospace is Courier New; macOS's own monospaced face is Menlo
-                #[cfg(target_os = "macos")]
-                fonts.set_monospace_family("Menlo");
-                // the text may be gone already, and then nobody waits
-                let _ = loaded.send(fonts);
-                ready();
-            })
-            .expect("a font thread");
+        let load = move || {
+            let mut fonts = fontdb::Database::new();
+            fonts.load_system_fonts();
+            // fontdb's generic monospace is Courier New; macOS's own monospaced face is Menlo
+            #[cfg(target_os = "macos")]
+            fonts.set_monospace_family("Menlo");
+            // the text may be gone already, and then nobody waits
+            let _ = loaded.send(fonts);
+            ready();
+        };
         Text {
             family: family.to_owned(),
             size,
+            load: Some(Box::new(load)),
             loading: Some(loading),
             fonts: None,
             map: None,
+        }
+    }
+
+    /// Starts loading the fonts, the first time it is called.
+    pub fn load(&mut self) {
+        if let Some(load) = self.load.take() {
+            std::thread::Builder::new()
+                .name("fonts".to_owned())
+                .spawn(load)
+                .expect("a font thread");
         }
     }
 
@@ -78,6 +95,7 @@ impl Text {
         Text {
             family: family.to_owned(),
             size,
+            load: None,
             loading: None,
             fonts: Fonts::new(database, family),
             map: None,

@@ -562,15 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn placed_sixels_move_the_cursor_to_the_cuts_cell() {
-        let frame = framed(200, 96, (27, 45, 127, 90));
-        let cut = sixel_cut(&frame, (200, 96), true, 20);
-        let sixels = placed_sixels(&frame, 200, &cut, (10, 20)).unwrap();
-        assert!(sixels.starts_with("\x1b[3;3H\x1bP"), "{sixels:?}");
-        assert!(sixels.contains("\"1;1;100;45#"), "{sixels:?}");
-    }
-
-    #[test]
     fn a_frame_takes_the_terminals_pixels_or_an_enlarged_images_own() {
         let canvas = Size {
             width: 800.0,

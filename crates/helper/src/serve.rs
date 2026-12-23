@@ -37,8 +37,8 @@ use {
 /// which on Linux bounds its heap. macOS takes no cap on a process's memory, so there the
 /// viewer's check of an answer's size and its timeout are what bound a helper. Without its
 /// sandbox, every part of it, it decodes nothing: every file it gets answers
-/// `no sandbox for decoding` and the reason.
-pub fn serve(cap: u64) -> ExitCode {
+/// `no sandbox for decoding` and the reason. Only one with `fonts` draws an SVG's text.
+pub fn serve(cap: u64, fonts: bool) -> ExitCode {
     // first, while the helper holds no descriptor of its own beyond its standard three
     let closed = close_inherited();
     let Ok(socket) = io::stdin().as_fd().try_clone_to_owned() else {
@@ -46,7 +46,9 @@ pub fn serve(cap: u64) -> ExitCode {
     };
     let mut socket = UnixStream::from(socket);
     // what a locked-down helper cannot open: fonts, and on Linux libheif with its codec plugins
-    nsxiv_ng_decode::set_svg_fonts(mapped_fonts());
+    if fonts {
+        nsxiv_ng_decode::set_svg_fonts(mapped_fonts());
+    }
     #[cfg(target_os = "linux")]
     heif::load();
     let sandbox = closed.and_then(|()| lockdown(cap));
@@ -194,6 +196,17 @@ pub fn probe() -> ExitCode {
 fn mapped_fonts() -> fontdb::Database {
     let mut fonts = fontdb::Database::new();
     fonts.load_system_fonts();
+    // usvg draws a family not installed in the serif one, and nothing where that is missing too
+    let serif = fontdb::Query {
+        families: &[fontdb::Family::Serif],
+        ..fontdb::Query::default()
+    };
+    let any = fonts.faces().find(|face| !face.monospaced);
+    if fonts.query(&serif).is_none()
+        && let Some((name, _)) = any.and_then(|face| face.families.first().cloned())
+    {
+        fonts.set_serif_family(name);
+    }
     let faces: Vec<fontdb::ID> = fonts.faces().map(|face| face.id).collect();
     for face in faces {
         // SAFETY: a font file that changes on disk while mapped can crash only this helper,
@@ -265,17 +278,19 @@ fn seccomp() -> Result<(), seccompiler::Error> {
         libc::SYS_process_madvise, libc::SYS_pidfd_open, libc::SYS_pidfd_getfd,
         libc::SYS_pidfd_send_signal, libc::SYS_tkill, libc::SYS_kcmp,
         libc::SYS_perf_event_open, libc::SYS_bpf, libc::SYS_userfaultfd,
+        libc::SYS_setpriority, libc::SYS_ioprio_set, libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setscheduler, libc::SYS_sched_setparam, libc::SYS_sched_setattr,
         // io_uring, mounts and namespaces, keys
         libc::SYS_io_uring_setup, libc::SYS_io_uring_enter, libc::SYS_io_uring_register,
         libc::SYS_mount, libc::SYS_umount2, libc::SYS_pivot_root, libc::SYS_chroot,
         libc::SYS_unshare, libc::SYS_setns, libc::SYS_fsopen, libc::SYS_fsconfig,
         libc::SYS_fsmount, libc::SYS_fspick, libc::SYS_move_mount, libc::SYS_open_tree,
         libc::SYS_mount_setattr, libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_request_key,
-        // shared memory, which the data limit does not count and System V keeps after exit
+        // shared memory, which the data limit does not count, and what stays after exit
         libc::SYS_memfd_create, libc::SYS_memfd_secret, libc::SYS_shmget, libc::SYS_shmat, libc::SYS_shmctl,
         libc::SYS_shmdt, libc::SYS_msgget, libc::SYS_msgsnd, libc::SYS_msgrcv,
         libc::SYS_msgctl, libc::SYS_semget, libc::SYS_semop, libc::SYS_semctl,
-        libc::SYS_semtimedop,
+        libc::SYS_semtimedop, libc::SYS_mq_open, libc::SYS_mq_unlink,
         // the kernel itself
         libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_delete_module,
         libc::SYS_kexec_load, libc::SYS_kexec_file_load, libc::SYS_reboot,
@@ -772,15 +787,8 @@ fn send(socket: &mut UnixStream, answer: &Result<Image, DecodeError>) -> io::Res
             head.extend_from_slice(&height.to_le_bytes());
             socket.write_all(&head)
         }
-        // RAW never decodes in a helper, so this arm is there for the match
-        Err(DecodeError::NoPreview) => {
-            let why = DecodeError::NoPreview.to_string();
-            head.push(UNREADABLE);
-            head.extend_from_slice(&(why.len() as u32).to_le_bytes());
-            head.extend_from_slice(why.as_bytes());
-            socket.write_all(&head)
-        }
-        Err(DecodeError::Unreadable(why)) => {
+        Err(e) => {
+            let why = e.to_string();
             let why = &why[..why.floor_char_boundary(MAX_TEXT)];
             head.push(UNREADABLE);
             head.extend_from_slice(&(why.len() as u32).to_le_bytes());
@@ -814,6 +822,8 @@ mod tests {
         ("ioctl", libc::SYS_ioctl),
         ("io_uring_setup", libc::SYS_io_uring_setup),
         ("socket", libc::SYS_socket),
+        ("setpriority", libc::SYS_setpriority),
+        ("mq_open", libc::SYS_mq_open),
     ];
 
     /// The variable that makes this test's own run the child that applies the filter.
@@ -827,7 +837,8 @@ mod tests {
             let call = |number| {
                 // SAFETY: null pointers and zeros, which the filter refuses before the kernel
                 // reads them, and which the kernel refuses with EFAULT or EINVAL where it
-                // does not; a descriptor one gives is closed below
+                // does not, but for setpriority, which gives this process the default
+                // priority; a descriptor one gives is closed below
                 let result = unsafe { libc::syscall(number, 0, 0, 0, 0, 0, 0) };
                 (result, io::Error::last_os_error().raw_os_error())
             };

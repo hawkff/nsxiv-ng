@@ -7,7 +7,7 @@ use nsxiv_ng_core::Point;
 use crate::{Request, Session};
 
 /// The longest wait between the two clicks of a double click, in milliseconds.
-const DOUBLE_CLICK: u32 = 400;
+pub(crate) const DOUBLE_CLICK: u32 = 400;
 
 /// The buttons the viewer takes; frontends drop the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

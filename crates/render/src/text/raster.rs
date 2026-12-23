@@ -2,11 +2,11 @@
 //! canvas.
 
 use skrifa::{DrawMemory, GlyphId, HintOptions, PathSink, ScalerFont};
-use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
+use tiny_skia::{FillRule, Mask, Path, PathBuilder, Transform};
 
 use super::fonts::Fonts;
 use crate::Canvas;
-use crate::canvas::over;
+use crate::canvas::{over, tint};
 
 /// The most pixels a glyph's mask may have: a 2048 × 2048 square, twice the largest text on
 /// each side, so a font with extreme outline bounds cannot make one allocation take the
@@ -61,10 +61,7 @@ pub(super) fn rasterize(scaler: &ScalerFont, glyph: u32) -> Option<Glyph> {
     // shortcut: a glyph with no outline, as a color emoji in bitmap strikes (sbix, CBDT) or
     // COLR layers, draws nothing; draw those through skrifa's bitmaps and color glyphs and
     // tiny-skia when color emoji matter
-    let outline = scaler.outline(GlyphId::new(glyph))?;
-    let mut pen = Pen(PathBuilder::new());
-    outline.draw(DrawMemory::Scratch, &mut pen).ok()?;
-    let path = pen.0.finish()?;
+    let path = outline(scaler, glyph, -1.0)?;
     let bounds = path.bounds();
     let (left, top) = (bounds.left().floor(), bounds.top().floor());
     let (right, bottom) = (bounds.right().ceil(), bounds.bottom().ceil());
@@ -86,24 +83,33 @@ pub(super) fn rasterize(scaler: &ScalerFont, glyph: u32) -> Option<Glyph> {
     })
 }
 
-/// Collects an outline, which skrifa gives y upward, as a path y downward.
-struct Pen(PathBuilder);
+/// The glyph's outline as a path, its y, which skrifa gives upward, times `up`.
+pub(super) fn outline(scaler: &ScalerFont, glyph: u32, up: f32) -> Option<Path> {
+    let outline = scaler.outline(GlyphId::new(glyph))?;
+    let mut pen = Pen(PathBuilder::new(), up);
+    outline.draw(DrawMemory::Scratch, &mut pen).ok()?;
+    pen.0.finish()
+}
+
+/// Collects an outline, and what its y is multiplied by.
+struct Pen(PathBuilder, f32);
 
 impl PathSink for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.0.move_to(x, -y);
+        self.0.move_to(x, y * self.1);
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0.line_to(x, -y);
+        self.0.line_to(x, y * self.1);
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        self.0.quad_to(cx0, -cy0, x, -y);
+        self.0.quad_to(cx0, cy0 * self.1, x, y * self.1);
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.0.cubic_to(cx0, -cy0, cx1, -cy1, x, -y);
+        let up = self.1;
+        self.0.cubic_to(cx0, cy0 * up, cx1, cy1 * up, x, y * up);
     }
 
     fn close(&mut self) {
@@ -145,17 +151,4 @@ pub(super) fn blend(
             }
         }
     }
-}
-
-/// A premultiplied color at `coverage` out of 255, rounded.
-fn tint(color: u32, coverage: u8) -> u32 {
-    if coverage == 255 {
-        return color;
-    }
-    let mut pixel = 0;
-    for shift in [0, 8, 16, 24] {
-        let channel = ((color >> shift) & 0xff) * u32::from(coverage) + 127;
-        pixel |= (channel / 255) << shift;
-    }
-    pixel
 }

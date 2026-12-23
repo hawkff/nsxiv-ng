@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 
-use fontdb::{Database, Family, ID, Query, Style};
+use fontdb::{Database, ID, Style};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::cmap::CmapSubtable;
 use skrifa::{FontRef, MetadataProvider, ScalerFont};
 
 use super::raster::Glyph;
-use super::sans::SansFonts;
+use super::sans::{SansFonts, find};
 
 pub(super) struct Face {
     pub(super) id: ID,
@@ -99,20 +99,8 @@ impl Fonts {
     // the thread that draws; index the faces' character maps once, off that thread, if that
     // pass shows in redraws
     fn search(&mut self, c: char) -> Option<usize> {
-        let mut candidates: Vec<_> = self
-            .database
-            .faces()
-            .filter(|info| !self.faces.iter().any(|face| face.id == info.id))
-            .map(|info| {
-                (
-                    info.style != Style::Normal,
-                    info.weight.0.abs_diff(400),
-                    info.id,
-                )
-            })
-            .collect();
-        candidates.sort_by_key(|&(slanted, weight, _)| (slanted, weight));
-        let (.., id) = candidates.into_iter().find(|&(.., id)| {
+        let loaded = |id| self.faces.iter().any(|face| face.id == id);
+        let id = candidates(&self.database, loaded).into_iter().find(|&id| {
             let draws = |data: &[u8], index| {
                 skrifa::FontRef::from_index(data, index).is_ok_and(|font| {
                     !last_resort(&font)
@@ -125,6 +113,13 @@ impl Fonts {
         self.faces.push(Face::load(&self.database, id)?);
         Some(self.faces.len() - 1)
     }
+}
+
+/// The installed faces not `loaded`, upright and regular ones first.
+pub(super) fn candidates(database: &Database, loaded: impl Fn(ID) -> bool) -> Vec<ID> {
+    let mut faces: Vec<_> = database.faces().filter(|info| !loaded(info.id)).collect();
+    faces.sort_by_key(|info| (info.style != Style::Normal, info.weight.0.abs_diff(400)));
+    faces.into_iter().map(|info| info.id).collect()
 }
 
 /// Whether the face maps characters through a cmap subtable of format 13, which OpenType
@@ -141,24 +136,13 @@ pub(super) fn last_resort(font: &FontRef) -> bool {
 /// face. With the face, the family that serves instead of one asked for by name that is not
 /// installed. The generic names go without regard to case too.
 fn bar_face(database: &Database, family: &str) -> Option<(ID, Option<String>)> {
-    let wanted = family.to_lowercase();
-    let generic = match wanted.as_str() {
-        "monospace" => Some(Family::Monospace),
-        "sans-serif" => Some(Family::SansSerif),
-        "serif" => Some(Family::Serif),
-        _ => None,
-    };
-    let found = match generic {
-        Some(generic) => regular(database, generic),
-        None => regular(database, Family::Name(family)).or_else(|| {
-            (database.faces().flat_map(|info| &info.families))
-                .find(|(name, _)| name.to_lowercase() == wanted)
-                .and_then(|(name, _)| regular(database, Family::Name(name)))
-        }),
-    };
-    if let Some(id) = found {
+    if let Some(id) = find(database, family, 400) {
         return Some((id, None));
     }
+    let generic = matches!(
+        family.to_lowercase().as_str(),
+        "monospace" | "sans-serif" | "serif"
+    );
     // fontdb's own monospace family is Courier New, which Linux seldom has. A color emoji font
     // says it is monospaced too, and draws no letter: a face that draws one goes first
     let letters = |info: &&fontdb::FaceInfo| {
@@ -173,15 +157,8 @@ fn bar_face(database: &Database, family: &str) -> Option<(ID, Option<String>)> {
     let monospaced: Vec<_> = database.faces().filter(|info| info.monospaced).collect();
     let id = (monospaced.iter().copied().find(letters))
         .or(monospaced.first().copied())
-        .and_then(|monospaced| regular(database, Family::Name(&monospaced.families.first()?.0)))
+        .and_then(|monospaced| find(database, &monospaced.families.first()?.0, 400))
         .or_else(|| Some(database.faces().next()?.id))?;
     let used = (database.face(id)?.families.first()).map(|(name, _)| name.clone());
-    Some((id, used.filter(|_| generic.is_none())))
-}
-
-fn regular(database: &Database, family: Family) -> Option<ID> {
-    database.query(&Query {
-        families: &[family],
-        ..Query::default()
-    })
+    Some((id, used.filter(|_| !generic)))
 }

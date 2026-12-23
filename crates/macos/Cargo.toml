@@ -44,7 +44,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
-    "NSText",
     "NSTextField",
     "NSTrackingArea",
     "NSView",
@@ -117,7 +116,6 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-nsxiv-ng-core.workspace = true
 # the recognizer's fixtures, and the extensions files opened are found by
 nsxiv-ng-decode.workspace = true
 # a child answers the decoding helper's flags, as the viewer does
@@ -126,7 +124,6 @@ nsxiv-ng-helper.workspace = true
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "objc2-core-graphics",
     "NSBitmapImageRep",
-    "NSColorSpace",
     "NSGraphicsContext",
     "NSImageRep",
 ] }
@@ -135,11 +132,6 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGContext",
     "CGEvent",
     "CGEventTypes",
-] }
-objc2-foundation = { version = "0.3", default-features = false, features = [
-    "NSArray",
-    "NSData",
-    "NSDictionary",
 ] }
 
 # runs a scenario a child process, so no test harness

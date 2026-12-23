@@ -15,7 +15,7 @@ nsxiv-ng-session.workspace = true
 
 # terminal frames: PNG and its base64 for the kitty protocol, and sixels
 base64 = "0.23"
-# a Wayland buffer's bytes as the canvas's pixels
+# a Wayland buffer's bytes as the canvas's pixels, and those as an X request's bytes
 bytemuck = "1"
 icy_sixel = "0.7"
 png = "0.18"

@@ -102,6 +102,8 @@ fn open_with(
     };
     session.resize(window, 1.0);
     session.start();
+    // as a frontend's first, after which the fonts load
+    frame(&mut session);
     while session.viewer().image().is_none() || session.title_height() == 0.0 {
         wait(&wakes);
         session.answers();

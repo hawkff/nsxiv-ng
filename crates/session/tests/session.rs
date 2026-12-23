@@ -79,6 +79,12 @@ fn scratch(test: &str) -> PathBuf {
     dir
 }
 
+/// A FIFO at `path`: its decode waits in open until the test opens the other end.
+fn fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
 /// A session over `files` in a 256 × 192 window, started, and the wakes it sends.
 fn open(
     files: &[PathBuf],
@@ -110,6 +116,8 @@ fn open_with(
     };
     let mut requests = session.resize(window, 1.0);
     requests.extend(session.start());
+    // as a frontend's first, after which the fonts load
+    frame(&mut session);
     (session, wakes, requests)
 }
 
@@ -250,7 +258,7 @@ fn frames_match_imlib2_through_the_whole_stack() {
 /// The file's pyramid, as a Loader of its own decodes it.
 fn pyramid(path: &Path) -> Arc<Pyramid> {
     let (sender, answers) = mpsc::channel();
-    let loader = Loader::new(2, 1 << 30, 0, move |loaded| {
+    let loader = Loader::with_decoder(2, 1 << 30, 0, nsxiv_ng_decode::decode, move |loaded| {
         let _ = sender.send(loaded);
     });
     loader.load(1, path.to_owned());
@@ -339,13 +347,8 @@ fn the_frame_is_the_image_view_of_the_pyramid_over_the_bar() {
 #[test]
 fn an_answer_after_the_viewer_moved_on_changes_nothing() {
     let dir = scratch("moved-on");
-    // a FIFO: its decode waits in open until the test opens the other end
     let slow = dir.join("slow.png");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&slow)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    fifo(&slow);
     let (mut session, wakes, _) = open(
         &[testdata("fixtures/photo.jpg"), slow.clone()],
         hidden_bar(),
@@ -386,11 +389,7 @@ fn an_answer_after_the_viewer_moved_on_changes_nothing() {
 fn the_image_on_screen_keeps_its_own_turn_while_the_next_file_decodes() {
     let dir = scratch("turn");
     let slow = dir.join("slow.png");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&slow)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    fifo(&slow);
     let gradient = testdata("fixtures/gradient.png");
     let files = [
         testdata("fixtures/photo.jpg"),
@@ -675,6 +674,34 @@ fn an_invalidated_file_gets_a_new_thumbnail() {
     );
     let blue = changed(&mut session, &wakes, &placeholder);
     assert!(blue.contains(&canvas::rgb(0, 0, 255)) && !blue.contains(&canvas::rgb(255, 0, 0)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_found_changed_on_the_way_back_loses_its_old_thumbnail() {
+    let dir = scratch("changed-thumbnail");
+    let [a, b] = ["a.png", "b.png"].map(|name| dir.join(name));
+    solid_png(&a, [255, 0, 0]);
+    solid_png(&b, [0, 255, 0]);
+    let red = canvas::rgb(255, 0, 0);
+    let (mut session, wakes, _) = open(&[a.clone(), b], grid_options(), &Config::default());
+    while !frame(&mut session).contains(&red) {
+        wait(&wakes);
+        session.answers();
+    }
+    // a shown once, then rewritten while b shows, which alone is watched
+    for key in ["Return", "j"] {
+        session.key(&Keystroke::new(key)).unwrap();
+        settle(&mut session, &wakes);
+    }
+    // another size, as a write within the clock's tick may keep the times
+    image::RgbImage::from_pixel(32, 32, image::Rgb([0, 0, 255]))
+        .save(&a)
+        .unwrap();
+    session.key(&Keystroke::new("k")).unwrap();
+    settle(&mut session, &wakes);
+    session.key(&Keystroke::new("Return")).unwrap();
+    assert!(!frame(&mut session).contains(&red), "the old thumbnail");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1747,13 +1774,8 @@ fn a_frame_at_another_scale_leaves_the_thumbnails_as_they_are() {
 #[test]
 fn a_clear_frame_stays_clear_around_the_image_while_the_next_file_decodes() {
     let dir = scratch("clear-while-decoding");
-    // a FIFO: its decode waits in open until the test opens the other end
     let slow = dir.join("slow.png");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&slow)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    fifo(&slow);
     let files = [testdata("fixtures/gradient.png"), slow.clone()];
     let (mut session, wakes, _) = open(&files, hidden_bar(), &Config::default());
     settle(&mut session, &wakes);
@@ -2222,11 +2244,7 @@ fn a_frame_kept_with_the_bar_redrawn_alone_is_a_whole_redraw() {
     let bad = dir.join("bad.png");
     std::fs::write(&bad, b"not an image").unwrap();
     let slow = dir.join("slow.png");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&slow)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    fifo(&slow);
     for (first, keys) in [
         // the text of what went wrong, then a file that decodes, which waits in open
         (bad, vec!["j"]),
@@ -2262,16 +2280,20 @@ fn a_frame_kept_with_the_bar_redrawn_alone_is_a_whole_redraw() {
 }
 
 #[test]
-fn a_frame_is_final_once_the_fonts_are_in_and_an_image_its_error_or_the_grid_shows() {
+fn a_frame_over_the_bar_is_final_once_the_fonts_are_in_and_an_image_its_error_or_the_grid_shows() {
     let photo = testdata("fixtures/photo.jpg");
     let missing = PathBuf::from("/nonexistent/missing.png");
+    let grid = Options {
+        no_bar: false,
+        ..grid_options()
+    };
     let cases = [
         (photo.clone(), Options::default(), "an image"),
         (missing, Options::default(), "the text of what went wrong"),
-        (photo, grid_options(), "the grid"),
+        (photo, grid, "the grid"),
     ];
     for (file, options, what) in cases {
-        let (mut session, wakes, _) = open(&[file], options, &Config::default());
+        let (mut session, wakes, _) = open(&[file], options, &shown_bar());
         if what != "the grid" {
             assert!(
                 !session.frame_is_final(),
@@ -2286,8 +2308,8 @@ fn a_frame_is_final_once_the_fonts_are_in_and_an_image_its_error_or_the_grid_sho
         let shows =
             viewer.thumbnail_mode() || viewer.image().is_some() || viewer.error_text().is_some();
         assert!(shows, "{what}");
-        // the bar's and a title bar's rows are known by then, with a font installed as here,
-        // though the fonts may have come before the answers took them in
+        // the bar's rows are known by then, with a font installed as here, though the fonts may
+        // have come before the answers took them in
         assert!(session.title_height() > 0.0, "{what}");
         session.answers();
         assert!(session.frame_is_final(), "{what}: and stays final");
@@ -2296,8 +2318,7 @@ fn a_frame_is_final_once_the_fonts_are_in_and_an_image_its_error_or_the_grid_sho
 
 #[test]
 fn with_a_bar_the_session_draws_the_answers_that_make_the_frame_final_ask_for_a_redraw() {
-    // a frontend shows its window with the first redraw once the frame is final; with the bar
-    // hidden only the fonts' layout asks for it, where the photo decodes first
+    // a frontend shows its window with the first redraw once the frame is final
     let (mut session, wakes, _) = open(
         &[testdata("fixtures/photo.jpg")],
         hidden_bar(),
@@ -2325,7 +2346,7 @@ fn fonts_the_answers_have_yet_to_take_in_leave_the_frame_not_final() {
         let (mut session, wakes, _) = open(
             &[testdata("fixtures/orientation-1.jpg")],
             Options::default(),
-            &Config::default(),
+            &shown_bar(),
         );
         wait(&wakes);
         session.answers();

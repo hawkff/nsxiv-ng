@@ -23,13 +23,6 @@ pub(crate) struct Rgba {
     exif: Option<Vec<u8>>,
 }
 
-/// What a JPEG file opens as: one that decodes straight into RGBA, or one for the image crate,
-/// as stored as RGB, gray, CMYK or YCCK, where zune-jpeg maps no colors into RGBA.
-pub(crate) enum Opened {
-    Rgba(Rgba),
-    Other,
-}
-
 // the image crate's options for its zune decoder, with no limits of their own
 fn options() -> DecoderOptions {
     DecoderOptions::default()
@@ -58,16 +51,17 @@ fn error(e: zune_jpeg::errors::DecodeErrors) -> ImageError {
     }
 }
 
-/// Reads the whole file, as the image crate's decoder does, and its headers. A file the image
-/// crate takes is left at its start for it, and its bytes read here are gone.
-pub(crate) fn open(reader: &mut (impl Read + Seek)) -> ImageResult<Opened> {
+/// Reads the whole file, as the image crate's decoder does, and its headers. None is a file for
+/// the image crate, left at its start for it, as one stored as RGB, gray, CMYK or YCCK, where
+/// zune-jpeg maps no colors into RGBA; its bytes read here are gone.
+pub(crate) fn open(reader: &mut (impl Read + Seek)) -> ImageResult<Option<Rgba>> {
     let mut input = Vec::new();
     reader.read_to_end(&mut input)?;
     match take(input)? {
-        Ok(rgba) => Ok(Opened::Rgba(rgba)),
+        Ok(rgba) => Ok(Some(rgba)),
         Err(_) => {
             reader.rewind()?;
-            Ok(Opened::Other)
+            Ok(None)
         }
     }
 }

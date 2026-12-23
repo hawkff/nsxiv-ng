@@ -66,11 +66,7 @@ session=
 # nothing else ends a viewer that outlives it
 hung=
 frames=
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
+. "$(dirname "$0")/lib/run.sh"
 # this run's own job, tmux server and folder go on every way out, each step whatever the one
 # before it came to
 stop() {
@@ -109,10 +105,7 @@ unset DISPLAY WAYLAND_DISPLAY TMUX TERM_PROGRAM
 # A font is among the packages, as with none the session asks for one more redraw once its
 # fonts have finished loading, which "beep" could take for k's.
 export XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache"
-# the status bar shown from the start, which the checks here read, as the config's show_bar
-# asks; the viewer starts it hidden otherwise
-mkdir -p "$XDG_CONFIG_HOME/nsxiv-ng"
-echo 'show_bar = true' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+show_bar
 server=nsxiv-smoke-$$
 export TERM=xterm-256color COLORTERM=truecolor bin pics mode winsize server start
 if [ "$mode" = herdr ]; then export TERM_PROGRAM=herdr; fi

@@ -133,7 +133,8 @@ impl Viewport {
         if !self.has_image() || !zoom.is_finite() || !anchor_finite {
             return;
         }
-        let new = zoom.clamp(self.zoom_min(), self.zoom_max());
+        // a fit may lie below the floor already, from where zooming out must not enlarge
+        let new = zoom.clamp(self.zoom_min().min(self.zoom), self.zoom_max());
         let a = anchor.unwrap_or(Point {
             x: self.view_size.width / 2.0,
             y: self.view_size.height / 2.0,
@@ -335,6 +336,16 @@ mod tests {
         assert_eq!(v.zoom(), 8.0);
         v.set_zoom(0.001, None);
         assert_eq!(v.zoom(), 0.125 / 4.0);
+    }
+
+    #[test]
+    fn zooming_out_from_a_fit_below_the_floor_never_enlarges() {
+        let mut v = viewport((640.0, 480.0), (32000.0, 1000.0));
+        assert_eq!(v.zoom(), 0.02);
+        v.set_zoom(0.018, None);
+        assert_eq!(v.zoom(), 0.02);
+        v.set_zoom(0.021, None);
+        assert_eq!(v.zoom(), 0.021);
     }
 
     #[test]

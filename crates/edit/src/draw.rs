@@ -33,20 +33,7 @@ pub(crate) struct Drawn {
     shown: HashMap<ShownKey, Pixmap>,
     /// Keeps every piece whatever the budgets, which draws the same frames, only faster: what
     /// a budget changes is compared against it.
-    #[cfg(test)]
     pub(crate) unbounded: bool,
-}
-
-impl Drawn {
-    #[cfg(test)]
-    fn unbounded(&self) -> bool {
-        self.unbounded
-    }
-
-    #[cfg(not(test))]
-    fn unbounded(&self) -> bool {
-        false
-    }
 }
 
 type CensorKey = (u64, CensorMode, (i32, i32, u32, u32), u64);
@@ -207,6 +194,10 @@ impl Edit {
         selection: Rgb,
     ) {
         let (width, height) = (canvas.width(), canvas.height());
+        // a view of no height fits at 100%, and would make a base of full size for nothing
+        if width == 0 || height == 0 {
+            return;
+        }
         let (fit, origin) = (self.fit(), self.origin());
         let k = fit * scale;
         let fitted = (
@@ -231,7 +222,7 @@ impl Edit {
         let mut all = self.annotations.clone();
         all.extend(self.drawing.clone());
         let moving = self.moving();
-        let unbounded = self.drawn.unbounded();
+        let unbounded = self.drawn.unbounded;
         let budget = |bytes: usize| if unbounded { usize::MAX } else { bytes };
         // pieces kept for a larger frame than this one let go first
         if held(&self.drawn.shown) > budget(frame.data().len()) {
@@ -331,7 +322,7 @@ impl Edit {
     /// The base with every annotation drawn at its own size: what is saved and copied.
     pub fn flattened(&mut self, text: &mut Text) -> RgbaImage {
         let mut pixmap = self.base.clone();
-        let budget = if self.drawn.unbounded() {
+        let budget = if self.drawn.unbounded {
             usize::MAX
         } else {
             self.base.data().len()
@@ -372,9 +363,11 @@ fn draw_all(
         // the image less each spot, even-odd: where two spots overlap, it dims again
         let mut path = PathBuilder::new();
         let (w, h) = (scene.base.width() as f32, scene.base.height() as f32);
-        path.push_rect(Rect::from_xywh(0.0, 0.0, w, h).expect("a base"));
+        let image = Rect::from_xywh(0.0, 0.0, w, h).expect("a base");
+        path.push_rect(image);
         for spot in spots {
-            if let Some(r) = rect(spot) {
+            // the part off the image would fill, not clear, around it on screen
+            if let Some(r) = rect(spot).and_then(|r| r.intersect(&image)) {
                 path.push_rect(r);
             }
         }
@@ -663,6 +656,23 @@ fn censor(target: &mut PixmapMut, transform: Transform, a: &Annotation, scene: &
         (area.x(), area.y(), area.width(), area.height()),
         scene.generation,
     );
+    // on screen, where it shows, and the key of the piece scaled to there
+    let mut on_screen = None;
+    if let Some(fitted) = &mut scene.fitted {
+        let Some(device) = shown(area, transform) else {
+            return;
+        };
+        let place = (device.x(), device.y(), device.width(), device.height());
+        let shown_key = (key, place, fitted.background);
+        // one scaled before needs no full-size piece, which past the budget is made each frame
+        if let Some(scaled) = fitted.shown.get(&shown_key) {
+            copy(scaled, target, (device.x(), device.y()));
+            fitted.shown_used.insert(shown_key);
+            scene.used.insert(key);
+            return;
+        }
+        on_screen = Some((device, shown_key));
+    }
     // a piece that would pass what the pieces kept may hold is made, drawn and dropped
     let mut made = None;
     if !scene.censored.contains_key(&key) {
@@ -686,7 +696,7 @@ fn censor(target: &mut PixmapMut, transform: Transform, a: &Annotation, scene: &
             &scene.censored[&key]
         }
     };
-    let Some(fitted) = &mut scene.fitted else {
+    let (Some(fitted), Some((device, shown_key))) = (&mut scene.fitted, on_screen) else {
         // at the base's own size, in place of what is there, color and alpha: a censor over a
         // translucent base must not let the base show through
         let at = transform.pre_translate(area.x() as f32, area.y() as f32);
@@ -698,47 +708,28 @@ fn censor(target: &mut PixmapMut, transform: Transform, a: &Annotation, scene: &
         target.draw_pixmap(0, 0, piece.as_ref(), &paint, at, None);
         return;
     };
-    // on screen, scaled to where it shows over the background once, as the fitted base shows,
-    // so it is opaque, and copied from then on in place of what is under it
-    let Some(device) = shown(area, transform) else {
+    // scaled to where it shows over the background once, as the fitted base shows, so it is
+    // opaque, and copied from then on in place of what is under it
+    let Some(mut scaled) = Pixmap::new(device.width(), device.height()) else {
         return;
     };
-    let key = (
-        key,
-        (device.x(), device.y(), device.width(), device.height()),
-        fitted.background,
+    let [b, g, r, a] = fitted.background.to_le_bytes();
+    scaled.fill(Color::from_rgba8(r, g, b, a));
+    let (sx, sy) = (
+        device.width() as f32 / piece.width() as f32,
+        device.height() as f32 / piece.height() as f32,
     );
-    let mut scaled_made = None;
-    if !fitted.shown.contains_key(&key) {
-        let Some(mut scaled) = Pixmap::new(device.width(), device.height()) else {
-            return;
-        };
-        let [b, g, r, a] = fitted.background.to_le_bytes();
-        scaled.fill(Color::from_rgba8(r, g, b, a));
-        let (sx, sy) = (
-            device.width() as f32 / piece.width() as f32,
-            device.height() as f32 / piece.height() as f32,
-        );
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
-        };
-        let fit = Transform::from_scale(sx, sy);
-        scaled.draw_pixmap(0, 0, piece.as_ref(), &paint, fit, None);
-        if held(fitted.shown) + scaled.data().len() <= fitted.shown_budget {
-            fitted.shown.insert(key, scaled);
-        } else {
-            scaled_made = Some(scaled);
-        }
-    }
-    let scaled = match &scaled_made {
-        Some(scaled) => scaled,
-        None => {
-            fitted.shown_used.insert(key);
-            &fitted.shown[&key]
-        }
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
     };
-    copy(scaled, target, (device.x(), device.y()));
+    let fit = Transform::from_scale(sx, sy);
+    scaled.draw_pixmap(0, 0, piece.as_ref(), &paint, fit, None);
+    copy(&scaled, target, (device.x(), device.y()));
+    if held(fitted.shown) + scaled.data().len() <= fitted.shown_budget {
+        fitted.shown.insert(shown_key, scaled);
+        fitted.shown_used.insert(shown_key);
+    }
 }
 
 /// The selection's box, dashed, 4 pixels of the screen outside its bounds, and its handles as
@@ -789,6 +780,7 @@ mod tests {
     use nsxiv_ng_render::canvas::rgb;
     use nsxiv_ng_render::image_view::{Image, Turn};
     use nsxiv_ng_render::text::Text;
+    use nsxiv_ng_render::text::tiny_skia::Pixmap;
 
     use crate::testing::{families, text};
     use crate::{Annotation, CensorMode, Edit, Rgb, RgbaImage, Tool};
@@ -1042,6 +1034,61 @@ mod tests {
         assert_eq!(pixel(&flat, 12, 12), gray, "in one spot");
         assert_eq!(pixel(&flat, 25, 25), dimmed, "in both");
         assert_eq!(pixel(&flat, 58, 44), dimmed, "in none");
+    }
+
+    #[test]
+    fn a_spotlight_off_the_image_leaves_the_background_around_it() {
+        let (mut edit, _) = edit_of(64, 48, noise);
+        edit.resize(Size {
+            width: 104.0,
+            height: 48.0,
+        });
+        // the image from column 20 to 84; the spot from 15 pixels left of it
+        edit.annotations = vec![shape(1, Tool::Spotlight, (-15.0, 5.0), (30.0, 40.0))];
+        let mut pixels = vec![0; 104 * 48];
+        let mut canvas = nsxiv_ng_render::Canvas::new(&mut pixels, 104, 48).unwrap();
+        let background = rgb(200, 200, 200);
+        edit.draw(&mut canvas, 1.0, &mut text(), background, Rgb(0, 0, 255));
+        assert_eq!(pixels[24 * 104 + 12], background);
+    }
+
+    #[test]
+    fn a_canvas_of_no_rows_makes_no_fitted_base() {
+        let (mut edit, _) = edit_of(64, 48, noise);
+        edit.resize(Size {
+            width: 64.0,
+            height: 0.0,
+        });
+        let mut canvas = nsxiv_ng_render::Canvas::new(&mut [], 64, 0).unwrap();
+        let kept = Pixmap::new(3, 3).unwrap();
+        edit.drawn.preview = Some((kept, 0, 0));
+        edit.draw(&mut canvas, 2.0, &mut text(), 0, Rgb(0, 0, 255));
+        assert!(
+            edit.drawn.preview.is_some(),
+            "the fitted base was made again"
+        );
+    }
+
+    #[test]
+    fn a_censor_scaled_already_is_drawn_without_its_full_size_piece() {
+        let (mut edit, _) = edit_of(64, 48, noise);
+        edit.resize(Size {
+            width: 64.0,
+            height: 48.0,
+        });
+        edit.annotations = vec![shape(1, Tool::Censor, (0.0, 0.0), (64.0, 48.0))];
+        let mut text = text();
+        let mut frame = |edit: &mut Edit| {
+            let mut pixels = vec![0; 64 * 48];
+            let mut canvas = nsxiv_ng_render::Canvas::new(&mut pixels, 64, 48).unwrap();
+            edit.draw(&mut canvas, 1.0, &mut text, rgb(0, 0, 0), Rgb(0, 0, 255));
+            pixels
+        };
+        let first = frame(&mut edit);
+        // as for a piece past the budget, which is not kept
+        edit.drawn.censored.clear();
+        assert!(frame(&mut edit) == first);
+        assert!(edit.drawn.censored.is_empty(), "the piece was made again");
     }
 
     #[test]

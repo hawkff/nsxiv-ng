@@ -27,33 +27,10 @@ esac
 pics=$(mktemp -d)
 compositor=
 pid=
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
-# waits $2 seconds at most for process $1 to end; its exit status goes in $status
-ended() {
-    for _ in $(seq $(($2 * 10))); do
-        if ! running "$1"; then
-            status=0
-            wait "$1" || status=$?
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
+. "$(dirname "$0")/lib/run.sh"
 # this run's own processes, the viewer then the compositor, and its folder go on every way
 # out: TERM, then KILL after a grace
-stop() {
-    for process in $pid $compositor; do
-        kill -TERM "$process" 2>/dev/null || true
-        ended "$process" 4 || { kill -KILL "$process" 2>/dev/null; wait "$process" 2>/dev/null; } || true
-    done
-    rm -rf "$pics"
-}
-trap stop EXIT
+trap 'finish $pid $compositor; rm -rf "$pics"' EXIT
 # a write to the pointer's client after it ended ends the run too, with its cleanup
 trap 'exit 1' HUP INT TERM PIPE
 log=$pics/compositor.log
@@ -72,10 +49,7 @@ magick -size 200x200 xc:green "$images/1-small.png"
 magick -size 1200x700 gradient:red-blue "$images/2-large.png"
 
 export XDG_RUNTIME_DIR="$pics/runtime" XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache"
-# the status bar shown from the start, which the checks here read, as the config's show_bar
-# asks; the viewer starts it hidden otherwise
-mkdir -p "$XDG_CONFIG_HOME/nsxiv-ng"
-echo 'show_bar = true' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+show_bar
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 export XDG_CURRENT_DESKTOP=GNOME
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK
@@ -191,11 +165,7 @@ pointer() {
     # the right of the image, below the title bar, goes on to the next image, whose name
     # mutter logs as the window grows for it
     point "to $(($1 + $3 - 20)) $(($2 + $4 / 2))" "click left"
-    for _ in $(seq 50); do
-        grep -q "Constraining $window (2-large.png)" "$log" && break
-        sleep 0.1
-    done
-    grep -q "Constraining $window (2-large.png)" "$log" || fail "a click on the right of the image did not show the next one"
+    within 50 grep -q "Constraining $window (2-large.png)" "$log" || fail "a click on the right of the image did not show the next one"
     sleep 1
     set -- $(placed)
     # up and left, where the close button stays on the screen
@@ -229,11 +199,7 @@ pointer() {
             on && /xdg_toplevel@[0-9]+\.configure, \(/ { sub(/.*configure, \(/, ""); if ($1 + 0 < 1280) found = 1 }
             END { exit !found }' "$pics/wire"
     }
-    for _ in $(seq 50); do
-        restored && break
-        sleep 0.1
-    done
-    restored || fail "a second double click on the title bar did not restore the window"
+    within 50 restored || fail "a second double click on the title bar did not restore the window"
     sleep 0.5
     running "$pid" || fail "the viewer ended after the restore"
     echo "$mode: the pointer went on to the next image, moved the window and closed it, and maximized and restored another"

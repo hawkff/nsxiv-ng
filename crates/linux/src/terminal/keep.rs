@@ -184,10 +184,6 @@ impl Kept {
         self.frames.iter().any(|f| f.id == id)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.frames.is_empty()
-    }
-
     pub fn ids(&self) -> Vec<u32> {
         self.frames.iter().map(|f| f.id).collect()
     }
@@ -275,7 +271,7 @@ mod tests {
         assert!(kept.forget_files(&[PathBuf::from("c")]).is_empty());
         assert!(kept.holds(3));
         kept.forget(3);
-        assert!(kept.is_empty());
+        assert!(kept.ids().is_empty());
     }
 
     // the neighbor 3, planned in view x

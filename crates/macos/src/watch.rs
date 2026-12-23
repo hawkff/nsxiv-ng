@@ -35,7 +35,8 @@ const FOLDER: usize = 0;
 /// source tells, is a change.
 pub(crate) struct Watch {
     path: Option<PathBuf>,
-    /// The device and inode the file's source has open, none if nothing.
+    /// The device and inode the file's source has open, or that the name had where no source
+    /// could be made for it, none if nothing.
     file: Option<(u64, u64)>,
     file_source: Option<DispatchRetained<DispatchSource>>,
     /// The folders watched: the path each was watched by, and what its source has open.
@@ -132,21 +133,20 @@ impl Watch {
             return false;
         };
         let now = identity(&path);
-        if now.is_none() || now != self.file {
+        if self.file_source.is_none() || now != self.file {
             if let Some(source) = self.file_source.take() {
                 source.cancel();
             }
             // past every number an event of the source before can pass
             self.generation += 1;
             let opened = source(&path, FILE, self.generation);
-            self.file = opened.as_ref().map(|opened| opened.id);
+            // a file no source can be made for, as one the user may not open, is held as the look
+            // found it, as every later look would find a change against none
+            self.file = opened.as_ref().map(|opened| opened.id).or(now);
             self.file_source = opened.map(|opened| opened.source);
         }
-        // A file that came to the name between the look and the source is a change. Where no
-        // source could be made for a file the look found, as one the user may not open, the
-        // second look is held against the first: held against none, it would find a change
-        // every time, and arming again would tell it again without end.
-        identity(&path) != self.file.or(now)
+        // a file that came to the name between the look and the source is a change
+        identity(&path) != self.file
     }
 }
 
@@ -346,6 +346,7 @@ mod tests {
         }
         assert!(identity(&name).is_some());
         assert!(!watch.arm_file(), "nor does arming again");
+        assert!(!watch.changed(FOLDER), "nor another file in its folder");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

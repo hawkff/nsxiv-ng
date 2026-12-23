@@ -201,14 +201,6 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 
 const TIMERS: [Timer; 3] = [Timer::Animation, Timer::Slideshow, Timer::Reload];
 
-fn slot(timer: Timer) -> usize {
-    match timer {
-        Timer::Animation => 0,
-        Timer::Slideshow => 1,
-        Timer::Reload => 2,
-    }
-}
-
 /// One running viewer.
 pub struct Session {
     viewer: Viewer,
@@ -224,6 +216,8 @@ pub struct Session {
     /// A frame drawn now would be final, as [`Session::frame_is_final`] has it, and the
     /// redraw that says so went out.
     frame_was_final: bool,
+    /// The frontend draws a title bar, as [`Session::set_titled`] told.
+    titled: bool,
     /// Whether the bar font's family was looked at once the fonts were in.
     font_told: bool,
     bar: Bar,
@@ -247,7 +241,7 @@ pub struct Session {
     drawn: Option<Arc<Image>>,
     /// What the last frame drawn showed, where a pan may move it.
     last_frame: Option<LastFrame>,
-    /// When each timer fires, by [`slot`].
+    /// When each timer fires, by its place in [`Timer`].
     deadlines: [Option<Instant>; 3],
     /// How long thumbnails that come in wait for a whole frame, as a terminal's frames cost an
     /// image each, and when the frame they wait for is due.
@@ -338,7 +332,7 @@ impl Session {
             answerer(&sender, &wake, Answer::Thumbnail),
         );
         let ready = Arc::clone(&wake);
-        let text = Text::new(&config.bar_font, config.bar_font_size, move || ready());
+        let text = Text::later(&config.bar_font, config.bar_font_size, move || ready());
         let quiet = options.quiet;
         let viewer = Viewer::with_config(options, files, config);
         let color = |[r, g, b]: [u8; 3]| canvas::rgb(r, g, b);
@@ -355,6 +349,7 @@ impl Session {
             animation_budget: limits.animation_budget,
             bar_height: None,
             frame_was_final: false,
+            titled: false,
             font_told: false,
             bar,
             quiet,
@@ -485,20 +480,40 @@ impl Session {
         bar::title(canvas, &mut self.text, title, scale, colors);
     }
 
+    /// Whether the frontend draws a title bar above the canvas, whose rows its first frame then
+    /// waits for.
+    pub fn set_titled(&mut self, titled: bool) {
+        self.titled = titled;
+        self.frame_was_final &= !titled || self.fonts_in();
+        if titled {
+            self.text.load();
+        }
+    }
+
+    // Whether the frame has text: what went wrong, the bar or a title bar.
+    fn has_text(&self) -> bool {
+        let viewer = &self.viewer;
+        self.titled
+            || (self.bar == Bar::Drawn && viewer.bar_visible())
+            || (!viewer.thumbnail_mode() && viewer.error_text().is_some())
+    }
+
     /// Whether a frame drawn now is final, so a window shown with it has the size it keeps: the
-    /// fonts have finished loading, whether or not one serves, and the answers have taken them
-    /// in, so the bar's and a title bar's rows are known, and the viewer shows an image, the
-    /// text of what went wrong, or the grid, so the window first shows at its size and with its
-    /// image; a frontend shows nothing before this holds. Once it
-    /// holds it holds for good; with [`Bar::Drawn`] the answers that make it hold come with a
-    /// redraw.
+    /// viewer shows an image, the text of what went wrong, or the grid, and where the frame has
+    /// text, as that one, the bar or a title bar, the fonts have finished loading, whether or
+    /// not one serves, and the answers have taken them in, so its rows are known. A frame with
+    /// no text does not wait for the fonts, which take longer than most images. A frontend
+    /// shows nothing before this holds. Once it holds it holds for good, but for a title bar
+    /// told of later; the answers that make it hold come with a redraw.
     pub fn frame_is_final(&mut self) -> bool {
         let viewer = &self.viewer;
         let shows =
             viewer.thumbnail_mode() || viewer.image().is_some() || viewer.error_text().is_some();
+        let text = self.has_text();
         // fonts in that the answers have yet to take in leave the rows the window has unknown
-        let fonts_in = !self.text.loading() && bar::height(&mut self.text) == self.bar_height;
-        self.frame_was_final || (shows && fonts_in)
+        self.frame_was_final
+            || (shows
+                && (!text || (self.fonts_in() && bar::height(&mut self.text) == self.bar_height)))
     }
 
     /// Once the window exists and its size is known through [`Session::resize`].
@@ -560,15 +575,15 @@ impl Session {
         }
         let mut due: Vec<(Instant, Timer)> = TIMERS
             .into_iter()
-            .filter_map(|timer| Some((self.deadlines[slot(timer)]?, timer)))
+            .filter_map(|timer| Some((self.deadlines[timer as usize]?, timer)))
             .filter(|&(at, _)| at <= now)
             .collect();
         due.sort_by_key(|&(at, _)| at);
         let mut requests = Vec::new();
         for (_, timer) in due {
             // one fired before it may have canceled it or set it again
-            if self.deadlines[slot(timer)].is_some_and(|at| at <= now) {
-                self.deadlines[slot(timer)] = None;
+            if self.deadlines[timer as usize].is_some_and(|at| at <= now) {
+                self.deadlines[timer as usize] = None;
                 let effects = self.viewer.timer(timer);
                 requests.extend(self.carry(effects));
             }
@@ -703,19 +718,20 @@ impl Session {
         let bar_height = bar::height(&mut self.text);
         if bar_height != self.bar_height {
             // only a bar the session draws, and shows, takes room by its font
-            let before = self.bar();
+            let (before, canvas) = (self.bar(), self.canvas());
             self.bar_height = bar_height;
             if self.bar() != before {
+                // an edit begun before the fonts were in had the whole window
+                edited.extend(self.edit_resized(canvas));
                 effects.push(Effect::Layout);
                 if self.bar() > 0.0 {
                     effects.push(Effect::FitWindow);
                 }
-            } else if self.bar == Bar::Drawn {
-                // a hidden bar leaves the canvas as it was, so no layout, which would scroll the
-                // grid back to the selection; the frame, final now the fonts are in, is redrawn
-                effects.push(Effect::Redraw(Part::Image));
-            } else if !self.viewer.thumbnail_mode() && self.viewer.error_text().is_some() {
-                // the text of what went wrong is all that needs the fonts there
+            } else if self.titled
+                || (!self.viewer.thumbnail_mode() && self.viewer.error_text().is_some())
+            {
+                // the text of what went wrong and a title bar are all that need the fonts there;
+                // no layout, which would scroll the grid back to the selection
                 effects.push(Effect::Redraw(Part::Image));
             }
         }
@@ -732,10 +748,10 @@ impl Session {
             }
         }
         // the first final frame, which a frontend waits for to show its window, comes with a
-        // redraw: the fonts' layout asks for one, and with no font installed this does
+        // redraw: the image or the fonts' layout asks for one, and with no font installed this does
         if !self.frame_was_final && self.frame_is_final() {
             self.frame_was_final = true;
-            if self.bar_height.is_none() {
+            if self.has_text() && self.bar_height.is_none() {
                 effects.push(Effect::Redraw(Part::Image));
             }
         }
@@ -747,7 +763,8 @@ impl Session {
 
     // Whether the file changed since it was last shown or drawn ahead, as its stamp tells, or
     // was invalidated and its new image is this one; the stamp is kept for the next time. A
-    // file known before that can no longer be read has changed.
+    // file known before that can no longer be read has changed. Its thumbnail then shows the file
+    // as it was, and goes, as an invalidation's went already.
     fn changed(&mut self, path: &Path, stamp: Option<Stamp>) -> bool {
         let invalidated = self.invalidated.remove(path);
         let changed = match stamp {
@@ -757,6 +774,9 @@ impl Session {
                 .is_some_and(|old| old != stamp),
             None => self.stamps.remove(path).is_some(),
         };
+        if changed && !invalidated {
+            self.thumbs.forget(&[path.to_owned()]);
+        }
         invalidated || changed
     }
 
@@ -837,6 +857,14 @@ impl Session {
     /// frame's own, which may differ from the window's, as for a terminal that scales an image
     /// itself. True when every pixel came out opaque.
     pub fn draw(&mut self, canvas: &mut Canvas, scale: f64, frame: Frame) -> bool {
+        let opaque = self.draw_frame(canvas, scale, frame);
+        // The fonts a frame without text did without load once it is drawn. Before, reading them
+        // slows its decode: each file mapped and unmapped stops every thread for a moment.
+        self.text.load();
+        opaque
+    }
+
+    fn draw_frame(&mut self, canvas: &mut Canvas, scale: f64, frame: Frame) -> bool {
         // a frame drawn otherwise than below leaves none a pan may move
         let last = self.last_frame.take();
         if self.draw_edit(canvas, scale) {
@@ -982,12 +1010,16 @@ impl Session {
         covered || !clear
     }
 
-    // The status bar over the `bar` rows below the `main` ones, where it has any.
+    // The status bar, the edit's while one is under way, over the `bar` rows below the `main`
+    // ones, where it has any.
     fn draw_status(&mut self, canvas: &mut Canvas, scale: f64, main: u32, bar: u32) {
         if bar == 0 {
             return;
         }
-        let (left, right) = self.viewer.status_text();
+        let (left, right) = match &self.editing {
+            Some(editing) => editing.edit.status(),
+            None => self.viewer.status_text(),
+        };
         bar::status(
             canvas,
             &mut self.text,
@@ -1157,19 +1189,8 @@ impl Session {
     /// rows [`Session::bar_rows`] gives, for a [`Request::Redraw`] of the bar alone, which
     /// leaves the rest of the frame as it was.
     pub fn draw_bar(&mut self, canvas: &mut Canvas, scale: f64) {
-        if self.draw_edit_bar(canvas, scale) {
-            return;
-        }
-        let (width, height) = (canvas.width() as i32, canvas.height() as i32);
-        let (left, right) = self.viewer.status_text();
-        bar::status(
-            canvas,
-            &mut self.text,
-            [0, 0, width, height],
-            scale,
-            (&left, &right),
-            (self.bar_background, self.foreground),
-        );
+        let rows = canvas.height();
+        self.draw_status(canvas, scale, 0, rows);
     }
 
     /// The room the bar takes at the bottom of the window, in logical units: none while it
@@ -1194,6 +1215,9 @@ impl Session {
     // Carries out the viewer's effects in order, and gives what is left to the frontend.
     fn carry(&mut self, effects: Vec<Effect>) -> Vec<Request> {
         self.follow();
+        if self.has_text() {
+            self.text.load();
+        }
         let mut requests = Vec::new();
         let mut redraw = None;
         let mut queue = VecDeque::from(effects);
@@ -1249,11 +1273,11 @@ impl Session {
                 }
                 Effect::Timer(timer, seconds) => {
                     // a delay too long for the clock never comes
-                    self.deadlines[slot(timer)] = Duration::try_from_secs_f64(seconds.max(0.0))
+                    self.deadlines[timer as usize] = Duration::try_from_secs_f64(seconds.max(0.0))
                         .ok()
                         .and_then(|delay| Instant::now().checked_add(delay));
                 }
-                Effect::CancelTimer(timer) => self.deadlines[slot(timer)] = None,
+                Effect::CancelTimer(timer) => self.deadlines[timer as usize] = None,
                 Effect::Watch(path) => requests.push(Request::Watch(path)),
                 Effect::RunKeyHandler { key, files } => {
                     // decided here, before the frontend hands its screen over for the run
@@ -1536,24 +1560,69 @@ mod tests {
             .collect()
     }
 
+    /// A session of `files`, not started, and its wakes.
+    fn session(options: Options, files: Vec<FileEntry>, bar: Bar) -> (Session, Receiver<()>) {
+        let (sender, wakes) = mpsc::channel();
+        let wake = move || {
+            let _ = sender.send(());
+        };
+        let program = PathBuf::from("nsxiv-ng");
+        let config = Config::default();
+        let session = Session::new(options, files, &config, program, vec![], bar, wake);
+        (session, wakes)
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn only_a_first_frame_with_text_waits_for_the_fonts() {
+        let (photo, missing) = ("photo.jpg", "missing.png");
+        for (file, keys, titled, waits, what) in [
+            (photo, &[][..], false, false, "an image"),
+            (photo, &["Return"], false, false, "the grid"),
+            (photo, &["b"], false, true, "an image over the bar"),
+            (photo, &[], true, true, "an image under a title bar"),
+            (missing, &[], false, true, "the text of what went wrong"),
+        ] {
+            let files = vec![FileEntry::new(fixture(file))];
+            let (mut session, _) = session(Options::default(), files, Bar::Drawn);
+            session.hold_fonts = true;
+            session.start();
+            for key in keys {
+                session.key(&Keystroke::new(key)).expect("a bound key");
+            }
+            let until = Instant::now() + Duration::from_secs(60);
+            let answers = |session: &mut Session, done: fn(&mut Session) -> bool| {
+                while !done(session) {
+                    assert!(Instant::now() < until, "{what}");
+                    std::thread::sleep(Duration::from_millis(1));
+                    session.answers();
+                }
+            };
+            answers(&mut session, |session| {
+                let viewer = session.viewer();
+                viewer.thumbnail_mode() || viewer.image().is_some() || viewer.error_text().is_some()
+            });
+            // told once the frame was final, as a compositor may
+            session.set_titled(titled);
+            assert_eq!(session.frame_is_final(), !waits, "{what}");
+            session.hold_fonts = false;
+            answers(&mut session, Session::frame_is_final);
+        }
+    }
+
     #[test]
     fn decoding_ahead_takes_the_direction_of_travel_first() {
-        let session = |keys: &[&str]| {
+        let ahead = |keys: &[&str]| {
             let options = Options {
                 start_at: 3,
                 ..Options::default()
             };
-            let program = PathBuf::from("nsxiv-ng");
-            let config = Config::default();
-            let mut session = Session::new(
-                options,
-                files(5),
-                &config,
-                program,
-                vec![],
-                Bar::Drawn,
-                || {},
-            );
+            let (mut session, _) = session(options, files(5), Bar::Drawn);
             session.start();
             for key in keys {
                 session.key(&Keystroke::new(key)).expect("a bound key");
@@ -1565,27 +1634,24 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            session(&[]),
+            ahead(&[]),
             ["/nonexistent/3.png", "/nonexistent/1.png"],
             "forward at first"
         );
+        assert_eq!(ahead(&["k"]), ["/nonexistent/0.png", "/nonexistent/2.png"]);
         assert_eq!(
-            session(&["k"]),
-            ["/nonexistent/0.png", "/nonexistent/2.png"]
-        );
-        assert_eq!(
-            session(&["k", "r"]),
+            ahead(&["k", "r"]),
             ["/nonexistent/0.png", "/nonexistent/2.png"],
             "a reload keeps the direction"
         );
         assert_eq!(
-            session(&["G"]),
+            ahead(&["G"]),
             ["/nonexistent/3.png"],
             "the last file has one neighbor"
         );
         // in the grid, with no window yet, a column wide: down to 3, then back up to 2
         assert_eq!(
-            session(&["Return", "j", "k", "Return"]),
+            ahead(&["Return", "j", "k", "Return"]),
             ["/nonexistent/1.png", "/nonexistent/3.png"],
             "a move that loads nothing still counts"
         );
@@ -1593,25 +1659,9 @@ mod tests {
 
     #[test]
     fn news_of_an_image_the_cache_dropped_is_none() {
-        let fixture = |name: &str| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../testdata/fixtures")
-                .join(name)
-        };
         let (photo, checker) = (fixture("photo.jpg"), fixture("checker.png"));
         let files = [&photo, &checker].map(|path| FileEntry::new(path.clone()));
-        let (sender, wakes) = mpsc::channel();
-        let mut session = Session::new(
-            Options::default(),
-            files.to_vec(),
-            &Config::default(),
-            PathBuf::from("nsxiv-ng"),
-            vec![],
-            Bar::Shown(16.0),
-            move || {
-                let _ = sender.send(());
-            },
-        );
+        let (mut session, wakes) = session(Options::default(), files.to_vec(), Bar::Shown(16.0));
         session.want_stills();
         let window = Size {
             width: 256.0,
@@ -1619,6 +1669,7 @@ mod tests {
         };
         session.resize(window, 1.0);
         session.start();
+        session.text.load();
         // the photo shown, the checker's still in, and the fonts
         while session.viewer().image().is_none()
             || session.still(&checker).is_none()
@@ -1648,20 +1699,7 @@ mod tests {
             private_mode: true,
             ..Options::default()
         };
-        let program = PathBuf::from("nsxiv-ng");
-        let config = Config::default();
-        let (sender, wakes) = mpsc::channel();
-        let mut session = Session::new(
-            options,
-            files(2),
-            &config,
-            program,
-            vec![],
-            Bar::Shown(16.0),
-            move || {
-                let _ = sender.send(());
-            },
-        );
+        let (mut session, wakes) = session(options, files(2), Bar::Shown(16.0));
         session.wait_for_thumbnails(Duration::from_secs(60));
         let window = Size {
             width: 256.0,
@@ -1703,17 +1741,7 @@ mod tests {
             private_mode: true,
             ..Options::default()
         };
-        let program = PathBuf::from("nsxiv-ng");
-        let config = Config::default();
-        let mut session = Session::new(
-            options,
-            files(3),
-            &config,
-            program,
-            vec![],
-            Bar::Drawn,
-            || {},
-        );
+        let (mut session, _) = session(options, files(3), Bar::Drawn);
         session.start();
         session.answers();
         assert_eq!(session.thumbs.asked().0, 0, "none before a resize");
@@ -1741,18 +1769,7 @@ mod tests {
 
     #[test]
     fn a_key_without_a_name_ends_the_prefix() {
-        let program = PathBuf::from("nsxiv-ng");
-        let config = Config::default();
-        let options = Options::default();
-        let mut session = Session::new(
-            options,
-            files(1),
-            &config,
-            program,
-            vec![],
-            Bar::Drawn,
-            || {},
-        );
+        let (mut session, _) = session(Options::default(), files(1), Bar::Drawn);
         session.start();
         session.key(&Keystroke::ctrl("x"));
         session.end_prefix();
@@ -1794,25 +1811,8 @@ mod tests {
 
     #[test]
     fn progress_for_a_file_the_viewer_left_changes_nothing() {
-        let fixture = |name: &str| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../testdata/fixtures")
-                .join(name)
-        };
         let files = ["moving.gif", "photo.jpg"].map(|name| FileEntry::new(fixture(name)));
-        let (sender, wakes) = mpsc::channel();
-        let program = PathBuf::from("nsxiv-ng");
-        let mut session = Session::new(
-            Options::default(),
-            files.to_vec(),
-            &Config::default(),
-            program,
-            vec![],
-            Bar::Drawn,
-            move || {
-                let _ = sender.send(());
-            },
-        );
+        let (mut session, wakes) = session(Options::default(), files.to_vec(), Bar::Drawn);
         session.start();
         while session.viewer().image().is_none() {
             wakes.recv_timeout(Duration::from_secs(60)).expect("a wake");

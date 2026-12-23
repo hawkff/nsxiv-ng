@@ -64,28 +64,12 @@ struct Running {
 
 impl Loader {
     /// Starts `threads` workers, at least two, so one stays free for the file the viewer waits
-    /// for. `max_image_bytes` caps each decode, as [`crate::decode`] takes it, and the image
-    /// with the pyramid built after it ([`memory_needed`]); `cache_bytes` caps the images and
+    /// for. `decode` decodes a file, as [`crate::decode`] does, or sends some formats to a
+    /// decoding helper. `max_image_bytes` caps each decode, and the image with the pyramid
+    /// the worker builds after it ([`memory_needed`]); `cache_bytes` caps the images and
     /// pyramids kept for revisits, and decoding ahead skips files the cache cannot hold.
     /// Answers go to `deliver`, which runs on a worker thread and should return at once, as a
     /// channel send does.
-    pub fn new(
-        threads: usize,
-        max_image_bytes: u64,
-        cache_bytes: u64,
-        deliver: impl Fn(Loaded) + Send + Sync + 'static,
-    ) -> Loader {
-        Loader::with_decoder(
-            threads,
-            max_image_bytes,
-            cache_bytes,
-            crate::decode,
-            deliver,
-        )
-    }
-
-    /// [`Loader::new`] with the function that decodes, as one that sends some formats to a
-    /// decoding helper. Its images get their pyramids on the worker too.
     pub fn with_decoder(
         threads: usize,
         max_image_bytes: u64,
@@ -549,14 +533,15 @@ mod tests {
     }
 
     #[test]
-    fn a_decoder_that_gives_too_few_pixels_fails_its_file_and_the_workers_go_on() {
-        let (dir, [short, good]) = files("short", ["short", "good"]);
+    fn a_decoder_that_fails_its_file_leaves_the_workers_going() {
+        let (dir, [short, bad, good]) = files("fails", ["short", "bad", "good"]);
         // 2x2 needs 16 bytes; building levels from 4 would run off their end
         let decode = |path: &Path, _: u64| -> Result<Image, DecodeError> {
-            let width = if path.ends_with("short") { 2 } else { 1 };
+            assert!(!path.ends_with("bad"), "a decoder bug");
+            let side = if path.ends_with("short") { 2 } else { 1 };
             Ok(Image {
-                width,
-                height: width,
+                width: side,
+                height: side,
                 rgba: vec![0; 4],
                 may_animate: false,
             })
@@ -566,20 +551,25 @@ mod tests {
             let _ = sender.send(loaded);
         };
         let loader = Loader::with_decoder(2, PLENTY, PLENTY, decode, deliver);
-        // two workers: were the first two requests to end theirs, none would answer the last
-        for request in [1, 2] {
-            loader.load(request, short.clone());
+        // two workers: were two failures of a kind to end theirs, none would answer the next
+        for (request, path, why) in [
+            (1, &short, "the decoder gave a wrong number of pixels"),
+            (2, &short, "the decoder gave a wrong number of pixels"),
+            (3, &bad, "the decoder crashed"),
+            (4, &bad, "the decoder crashed"),
+        ] {
+            loader.load(request, path.clone());
             let loaded = answers
                 .recv_timeout(Duration::from_secs(10))
                 .expect("an answer");
             assert_eq!(loaded.request, request);
             assert_eq!(
                 loaded.pyramid.unwrap_err(),
-                DecodeError::Unreadable("the decoder gave a wrong number of pixels".to_owned())
+                DecodeError::Unreadable(why.to_owned())
             );
         }
-        loader.load(3, good);
-        assert_eq!(next_answer(&answers), (3, 1));
+        loader.load(5, good);
+        assert_eq!(next_answer(&answers), (5, 1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -640,7 +630,7 @@ mod tests {
         png(&a, 30);
         png(&b, 40);
         let (sender, answers) = mpsc::channel();
-        let loader = Loader::new(2, PLENTY, PLENTY, move |loaded| {
+        let loader = Loader::with_decoder(2, PLENTY, PLENTY, crate::decode, move |loaded| {
             let _ = sender.send(loaded);
         });
         let get = |request, path: &Path| {
@@ -692,9 +682,15 @@ mod tests {
             image::RgbaImage::new(width, 10).save(path).unwrap();
         }
         let (sender, answers) = mpsc::channel();
-        let loader = Arc::new(Loader::new(2, PLENTY, PLENTY, move |loaded| {
-            let _ = sender.send(loaded);
-        }));
+        let loader = Arc::new(Loader::with_decoder(
+            2,
+            PLENTY,
+            PLENTY,
+            crate::decode,
+            move |loaded| {
+                let _ = sender.send(loaded);
+            },
+        ));
         let (told, news) = mpsc::channel();
         let again = Arc::downgrade(&loader);
         loader.tell_ahead(move |path, pyramid, stamp| {
@@ -752,7 +748,7 @@ mod tests {
         // room for either of the first two alone, and for the tiny one beside the shown one
         let budget = memory_needed(20, 20) + memory_needed(16, 16) - 1;
         let (sender, answers) = mpsc::channel();
-        let loader = Loader::new(2, PLENTY, budget, move |loaded| {
+        let loader = Loader::with_decoder(2, PLENTY, budget, crate::decode, move |loaded| {
             let _ = sender.send(loaded);
         });
         let (told, news) = mpsc::channel();
@@ -801,37 +797,6 @@ mod tests {
         );
         second.send(()).unwrap();
         assert_eq!(next_answer(&answers), (4, 2));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_decoder_that_panics_fails_its_file_and_the_workers_go_on() {
-        let (dir, [bad, good]) = files("panics", ["bad", "good"]);
-        let decode = |path: &Path, _: u64| -> Result<Image, DecodeError> {
-            assert!(!path.ends_with("bad"), "a decoder bug");
-            Ok(Image {
-                width: 1,
-                height: 1,
-                rgba: vec![0; 4],
-                may_animate: false,
-            })
-        };
-        let (sender, answers) = mpsc::channel();
-        let deliver = move |loaded: Loaded| {
-            let _ = sender.send(loaded);
-        };
-        let loader = Loader::with_decoder(2, PLENTY, PLENTY, Box::new(decode), Box::new(deliver));
-        // two workers: were a panic to end one, two panics would leave none for the last request
-        for request in [1, 2] {
-            loader.load(request, bad.clone());
-            let loaded = answers
-                .recv_timeout(Duration::from_secs(10))
-                .expect("an answer");
-            assert_eq!(loaded.request, request);
-            assert!(matches!(loaded.pyramid, Err(DecodeError::Unreadable(_))));
-        }
-        loader.load(3, good);
-        assert_eq!(next_answer(&answers), (3, 1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

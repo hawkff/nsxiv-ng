@@ -167,12 +167,12 @@ impl Cells {
         }
     }
 
-    /// The rows above the status line.
     /// A cell's pixels, which a terminal gives in whole ones.
     fn cell_pixels(&self) -> (u32, u32) {
         (self.cell.0 as u32, self.cell.1 as u32)
     }
 
+    /// The rows above the status line.
     fn image_rows(&self, bar: bool) -> usize {
         self.rows.saturating_sub(usize::from(bar))
     }
@@ -357,7 +357,8 @@ fn leave(saved: &Saved) {
         std::mem::take(&mut panics.1)
     };
     for panic in held {
-        eprintln!("{panic}");
+        // a panic here, as eprintln's on a dead stderr, would end the viewer
+        let _ = writeln!(io::stderr(), "{panic}");
     }
 }
 
@@ -774,7 +775,7 @@ impl Terminal {
         let tmux = self.tmux;
         let command = match payload {
             ahead::Payload::File(file) => {
-                kitty::kitty_file(&file, &keys, width, height, alpha, true, tmux).into_bytes()
+                kitty::kitty_file(&file, &keys, width, height, alpha, tmux).into_bytes()
             }
             ahead::Payload::Png(png) => kitty::kitty_image(&png, &keys, tmux),
             // the viewer's own, for the move to write
@@ -1154,7 +1155,7 @@ impl Terminal {
         if let Some(folder) = &self.files {
             let path = folder.join(id.to_string());
             if write_pixel_file(&path, &self.canvas, alpha) {
-                let sent = kitty::kitty_file(&path, keys, width, height, alpha, true, self.tmux);
+                let sent = kitty::kitty_file(&path, keys, width, height, alpha, self.tmux);
                 let channels = if alpha { 4 } else { 3 };
                 return Some((sent.into_bytes(), channels * pixels));
             }

@@ -28,7 +28,8 @@ use nsxiv_ng_decode::{DecodeError, DecodeShare, Image};
 use rustix::io::Errno;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 
-/// The flag that runs nsxiv-ng as a decoding helper, followed by the memory cap in bytes.
+/// The flag that runs nsxiv-ng as a decoding helper, followed by the memory cap in bytes, and
+/// by one more argument, whatever it is, for a helper that loads the fonts.
 pub const SERVE: &str = "--decode-helper";
 /// The flag that runs nsxiv-ng as a probe of the helpers' sandbox, for `-v`.
 pub const PROBE: &str = "--decode-helper-probe";
@@ -45,6 +46,10 @@ const MAX_TEXT: usize = 4096;
 const SEND_FLAGS: SendFlags = SendFlags::NOSIGNAL;
 #[cfg(target_os = "macos")]
 const SEND_FLAGS: SendFlags = SendFlags::empty();
+
+/// How long a helper decodes in all before a new one takes its place, well short of its CPU
+/// limit, which would end it in the middle of a file.
+const LIFE: Duration = Duration::from_secs(60);
 
 /// A pool of decoding helpers.
 pub struct Helpers {
@@ -66,6 +71,10 @@ struct Pool {
 struct Helper {
     child: Child,
     socket: UnixStream,
+    /// It has the fonts an SVG with text needs, which take longer to load than most SVGs to draw.
+    fonts: bool,
+    /// The time its decodes took.
+    busy: Duration,
 }
 
 impl Helpers {
@@ -120,9 +129,13 @@ impl Helpers {
         if helped == Some(nsxiv_ng_decode::Helped::Heif) {
             return imageio::decode(file, max_bytes, side, share);
         }
-        let mut helper = self.take()?;
+        let fonts = helped == Some(nsxiv_ng_decode::Helped::Svg)
+            && nsxiv_ng_decode::svg_may_hold_text(&mut file).map_err(unreadable)?;
+        let mut helper = self.take(fonts)?;
+        let began = Instant::now();
         match helper.decode(file, path, max_bytes.min(self.cap), side, self.timeout) {
             Ok(answer) => {
+                helper.busy += began.elapsed();
                 self.give_back(helper);
                 answer
             }
@@ -135,21 +148,27 @@ impl Helpers {
         }
     }
 
-    // An idle helper, a new one while fewer than `count` live, or else the next one freed.
-    fn take(&self) -> Result<Helper, DecodeError> {
+    // An idle helper, with the fonts where `fonts` asks for them, a new one while fewer than
+    // `count` live, or else the next one freed.
+    fn take(&self, fonts: bool) -> Result<Helper, DecodeError> {
         let mut pool = self.pool.lock().unwrap();
         loop {
-            while let Some(mut helper) = pool.idle.pop() {
-                // one that ended while idle, as the kernel's CPU limit ends them, goes
-                if matches!(helper.child.try_wait(), Ok(None)) {
+            while let Some(i) = pool.idle.iter().rposition(|h| h.fonts || !fonts) {
+                let mut helper = pool.idle.swap_remove(i);
+                // one near its CPU limit goes, as does one that ended while idle
+                if helper.busy < LIFE && matches!(helper.child.try_wait(), Ok(None)) {
                     return Ok(helper);
                 }
+                pool.started -= 1;
+            }
+            // those idle still lack the fonts, and one makes room for one that has them
+            if pool.started == self.count && pool.idle.pop().is_some() {
                 pool.started -= 1;
             }
             if pool.started < self.count {
                 pool.started += 1;
                 drop(pool);
-                return self.start().map_err(|e| {
+                return self.start(fonts).map_err(|e| {
                     self.lost();
                     DecodeError::Unreadable(format!("no decoding process: {e}"))
                 });
@@ -168,17 +187,23 @@ impl Helpers {
         self.free.notify_one();
     }
 
-    fn start(&self) -> io::Result<Helper> {
+    fn start(&self, fonts: bool) -> io::Result<Helper> {
         let (socket, theirs) = UnixStream::pair()?;
         let child = Command::new(&self.program)
             .arg(SERVE)
             .arg(self.cap.to_string())
+            .args(fonts.then_some("fonts"))
             .stdin(Stdio::from(OwnedFd::from(theirs)))
             .stdout(Stdio::null())
             // no terminal to type into, nor to fill with a crash's report
             .stderr(Stdio::null())
             .spawn()?;
-        Ok(Helper { child, socket })
+        Ok(Helper {
+            child,
+            socket,
+            fonts,
+            busy: Duration::ZERO,
+        })
     }
 }
 
@@ -352,10 +377,44 @@ mod tests {
         let mut helper = Helper {
             child,
             socket: ours,
+            fonts: false,
+            busy: Duration::ZERO,
         };
         let file = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
         let answer = helper.decode(file, Path::new("a.svg"), 1 << 20, 0, Duration::from_secs(1));
         assert_eq!(answer.err().as_deref(), Some("the decoder crashed"));
+    }
+
+    #[test]
+    fn a_helper_near_its_cpu_limit_ends_between_files() {
+        let _turn = PAIRS.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!("nsxiv-ng-life-{}.svg", std::process::id()));
+        std::fs::write(&path, br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        let (socket, mut theirs) = UnixStream::pair().unwrap();
+        // a stand-in that answers one request with an empty message
+        let answers = std::thread::spawn(move || {
+            assert!(theirs.read(&mut [0; 256]).unwrap() > 0);
+            theirs.write_all(&[UNREADABLE, 0, 0, 0, 0]).unwrap();
+            // open until joined, as macOS refuses a timeout on a socket whose other end closed
+            theirs
+        });
+        let child = Command::new("sleep").arg("5").spawn().unwrap();
+        let helpers = Helpers::new("/nonexistent".into(), 1, 1 << 20, Duration::from_secs(5));
+        *helpers.pool.lock().unwrap() = Pool {
+            idle: vec![Helper {
+                child,
+                socket,
+                fonts: false,
+                busy: LIFE - Duration::from_nanos(1),
+            }],
+            started: 1,
+        };
+        let decode = || helpers.decode(&path, 1 << 20).unwrap_err().to_string();
+        assert_eq!(decode(), "", "the stand-in's answer");
+        answers.join().unwrap();
+        let next = decode();
+        assert!(next.starts_with("no decoding process"), "{next}");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

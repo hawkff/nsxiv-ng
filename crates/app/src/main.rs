@@ -24,7 +24,7 @@ fn main() -> ExitCode {
     match args.next() {
         Some(flag) if flag.as_os_str() == helper::SERVE => {
             return match args.next().and_then(|cap| cap.to_str()?.parse().ok()) {
-                Some(cap) => helper::serve(cap),
+                Some(cap) => helper::serve(cap, args.next().is_some()),
                 None => ExitCode::FAILURE,
             };
         }

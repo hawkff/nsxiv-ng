@@ -371,7 +371,9 @@ fn window(from: f64, to: f64, limit: u32) -> (u32, u32) {
 /// of the level it reads, and the precision it stores them at; none where it takes the axis
 /// as it is.
 struct Weights {
-    samples: Vec<(u32, Vec<f64>)>,
+    samples: Vec<(u32, Range<usize>)>,
+    /// Every sample's weights, one after another.
+    values: Vec<f64>,
     /// The first sample's center in the level's pixels.
     first: f64,
     step: f64,
@@ -397,7 +399,10 @@ impl Weights {
         part.samples.iter().enumerate().all(|(i, sample)| {
             let whole = usize::try_from(i as i64 + shift).ok();
             match whole.and_then(|i| self.samples.get(i)) {
-                Some(whole) => whole == sample,
+                Some(whole) => {
+                    whole.0 == sample.0
+                        && self.values[whole.1.clone()] == part.values[sample.1.clone()]
+                }
                 None => !within,
             }
         })
@@ -406,7 +411,7 @@ impl Weights {
 
 /// The bilinear weights fast_image_resize gives the crop `in0..in0 + length` of the window of
 /// `size` pixels from `start` of a level, scaled to `count` samples.
-// shortcut: a replica of fast_image_resize 6.1.0's bilinear weights (convolution/mod.rs,
+// shortcut: a replica of fast_image_resize 6.2.0's bilinear weights (convolution/mod.rs,
 // precompute_coefficients, and filters.rs, bilinear_filter), of when it filters an axis at all
 // (resizer.rs, do_convolution) and of the precision it stores them in for 8-bit pixels
 // (convolution/optimisations.rs, Normalizer16::new); it depends on that crate's internals, so
@@ -420,6 +425,7 @@ fn weights(start: u32, size: u32, in0: f64, length: f64, count: usize) -> Weight
     if !needed || count == 0 || scale <= 0.0 {
         return Weights {
             samples: Vec::new(),
+            values: Vec::new(),
             first,
             step: scale,
             precision: None,
@@ -429,8 +435,8 @@ fn weights(start: u32, size: u32, in0: f64, length: f64, count: usize) -> Weight
     let filter_scale = scale.max(1.0);
     let radius = filter_scale;
     let recip = 1.0 / filter_scale;
-    let window = radius.ceil() as usize * 2 + 1;
     let mut samples = Vec::with_capacity(count);
+    let mut values = Vec::with_capacity(count * (radius.ceil() as usize * 2 + 1));
     let mut max = 0.0f64;
     for out in 0..count {
         let in_center = in0 + (out as f64 + 0.5) * scale;
@@ -438,7 +444,7 @@ fn weights(start: u32, size: u32, in0: f64, length: f64, count: usize) -> Weight
         let x_max = (in_center + radius).ceil().min(f64::from(size)) as u32;
         let center = in_center - 0.5;
         let mut bound = x_min;
-        let mut values = Vec::with_capacity(window);
+        let at = values.len();
         let mut sum = 0.0;
         for x in x_min..x_max {
             let w = (f64::from(x) - center) * recip;
@@ -451,10 +457,10 @@ fn weights(start: u32, size: u32, in0: f64, length: f64, count: usize) -> Weight
             }
         }
         if sum != 0.0 {
-            values.iter_mut().for_each(|w| *w /= sum);
+            values[at..].iter_mut().for_each(|w| *w /= sum);
         }
-        max = values.iter().copied().fold(max, f64::max);
-        samples.push((start + bound, values));
+        max = values[at..].iter().copied().fold(max, f64::max);
+        samples.push((start + bound, at..values.len()));
     }
     // the largest weight sets the precision: the most bits that keep it within an i16
     let mut precision = 0;
@@ -466,6 +472,7 @@ fn weights(start: u32, size: u32, in0: f64, length: f64, count: usize) -> Weight
     }
     Weights {
         samples,
+        values,
         first,
         step: scale,
         precision: Some(precision),

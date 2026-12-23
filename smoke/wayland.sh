@@ -35,23 +35,7 @@ mode=${2:-sway}
 pics=$(mktemp -d)
 compositor=
 pid=
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
-# waits $2 seconds at most for process $1 to end; its exit status goes in $status
-ended() {
-    for _ in $(seq $(($2 * 10))); do
-        if ! running "$1"; then
-            status=0
-            wait "$1" || status=$?
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
+. "$(dirname "$0")/lib/run.sh"
 # this run's own processes, the viewer then the compositor, and its folder go on every way
 # out: TERM, then KILL after a grace longer than the viewer's timeout gives its child
 between=
@@ -59,10 +43,7 @@ held=
 stop() {
     # helpers held stopped first, which nothing else ends
     [ -z "$held" ] || kill -KILL $held 2>/dev/null || true
-    for process in $pid $between $compositor; do
-        kill -TERM "$process" 2>/dev/null || true
-        ended "$process" 4 || { kill -KILL "$process" 2>/dev/null; wait "$process" 2>/dev/null; } || true
-    done
+    finish $pid $between $compositor
     rm -rf "$pics"
 }
 trap stop EXIT
@@ -81,10 +62,7 @@ magick -size 300x300 plasma: "$images/4-a-name-long-enough-to-lose-its-start-in-
 
 # the config, the key-handler and the thumbnails all in this run's folder
 export XDG_RUNTIME_DIR="$pics/runtime" XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache"
-# the status bar shown from the start, which the checks here read, as the config's show_bar
-# asks; the viewer starts it hidden otherwise
-mkdir -p "$XDG_CONFIG_HOME/nsxiv-ng"
-echo 'show_bar = true' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+show_bar
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 handler=$XDG_CONFIG_HOME/nsxiv-ng/exec/key-handler
 mkdir -p "$(dirname "$handler")"
@@ -199,7 +177,7 @@ if [ "$mode" = weston ] || [ "$mode" = weston-gl ]; then
         magick "$pics/$1.png" -crop "40x40+$((left + width / 2 - 20))+$((top_edge + height / 2 - 20))" \
             -format '%[fx:mean.g > 0.4 && mean.r < 0.3]' info:
     }
-    differ() { magick compare -metric AE "$pics/$1-title.png" "$pics/$2-title.png" null: 2>&1 || true; }
+    differ() { magick compare -metric AE "$pics/$1-title.png" "$pics/$2-title.png" null: 2>&1 | cut -d' ' -f1; }
     # the gradient before the photo, once its frame came
     for _ in $(seq 100); do
         sed -n '/set_title(Some("3-gradient.png"))/,$p' "$pics/wire" |
@@ -349,11 +327,7 @@ committed() {
         else if (a[3] == "commit" && width[on[a[2]]] == 960 && destination == 640) { found = 1; exit }
     } END { exit !found }' "$pics/wire"
 }
-for _ in $(seq 50); do
-    committed && break
-    sleep 0.1
-done
-committed || fail "no frame of the 640-wide window came in a buffer 960 pixels wide: $(grep -o \
+within 50 committed || fail "no frame of the 640-wide window came in a buffer 960 pixels wide: $(grep -o \
     -e 'create_buffer([^)]*)' -e 'set_destination([^)]*)' "$pics/wire" | tail -4 | tr '\n' ' ')"
 # the first frame the compositor saw has the window's final size, by the viewport's
 # destination set for it, in logical units as sway's tree counts them: the gradient's with the
@@ -427,10 +401,7 @@ expect_inside
 [ "$(field .window_rect.height)" -gt 480 ] ||
     fail "the grid's window is $(field .window_rect.height) high, not the starting 600 in the room"
 key -M ctrl x -m ctrl c
-for _ in $(seq 50); do
-    [ -s "$handler.ran" ] && break
-    sleep 0.1
-done
+within 50 [ -s "$handler.ran" ] || true
 key q
 ended "$pid" 10 || fail "the viewer did not end on q"
 pid=
@@ -495,7 +466,7 @@ bar_alone() {
         }
     }' "$pics/wire"
 }
-differ() { magick compare -metric AE "$pics/$1.png" "$pics/$2.png" null: 2>&1 || true; }
+differ() { magick compare -metric AE "$pics/$1.png" "$pics/$2.png" null: 2>&1 | cut -d' ' -f1; }
 # the outputs in $pics/$1.png once they show what $3 says of them against $pics/$2.png, a
 # change or none, within five seconds
 shows() {
@@ -577,11 +548,7 @@ while True:
 EOF
 python3 "$pics/between.py" "$XDG_RUNTIME_DIR/between-0" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" &
 between=$!
-for _ in $(seq 50); do
-    [ -S "$XDG_RUNTIME_DIR/between-0" ] && break
-    sleep 0.1
-done
-[ -S "$XDG_RUNTIME_DIR/between-0" ] || fail "the go-between opened no socket"
+within 50 [ -S "$XDG_RUNTIME_DIR/between-0" ] || fail "the go-between opened no socket"
 WAYLAND_DISPLAY=between-0 timeout --kill-after=2 30 "$bin" "$images/1-gradient.png" \
     2>"$pics/broken" &
 pid=$!

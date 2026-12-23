@@ -18,6 +18,12 @@ impl FileEntry {
             marked: false,
         }
     }
+
+    /// The file's name, as the bar and the error text show it.
+    pub(crate) fn name(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -97,7 +103,7 @@ fn scan(root: &Path, recursive: bool, extensions: &[&str]) -> Vec<PathBuf> {
                     dirs.push(path);
                 }
             } else if has_extension(&path, extensions)
-                && fs::metadata(&path).is_ok_and(|m| m.is_file())
+                && (kind.is_file() || fs::metadata(&path).is_ok_and(|m| m.is_file()))
             {
                 found.push(path);
             }
@@ -148,7 +154,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             }
             (Some(c), Some(d)) => {
                 (i, j) = (i + c.len_utf8(), j + d.len_utf8());
-                c.to_lowercase().cmp(d.to_lowercase())
+                // the directory every path here shares needs no case mapping
+                if c == d {
+                    Ordering::Equal
+                } else {
+                    c.to_lowercase().cmp(d.to_lowercase())
+                }
             }
         };
         if order != Ordering::Equal {

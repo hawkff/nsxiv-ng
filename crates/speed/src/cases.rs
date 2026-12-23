@@ -132,6 +132,19 @@ impl Bench<'_> {
         let done = |case: &Case| eprintln!("{}", case.row());
         eprintln!("{HEADER}");
 
+        // from the start to the first frame, of a small image and of a photo
+        for (name, file) in [("start-small", &grid[0]), ("start-photo", &photos[0])] {
+            let mut start = Case::new(name);
+            for _ in 0..repeats {
+                let (viewer, first) =
+                    self.start(&[], std::slice::from_ref(file), &cache, &mut start)?;
+                start.add(Some(first));
+                start.peak_mib = start.peak_mib.max(self.finish(viewer)?);
+            }
+            done(&start);
+            cases.push(start);
+        }
+
         // `]` moves ten files, past where decoding ahead reaches, onto a photo the viewer has
         // not shown; the files between are small images
         let mut cold = Case::new("next-cold");
@@ -232,12 +245,13 @@ fn make_scratch(dir: &Path) -> Res<()> {
 /// megapixels. Returns the table.
 pub fn run(flags: &Flags, fixtures: &Path, viewer: &[String]) -> Res<String> {
     let fixtures = fixtures.canonicalize()?;
+    let display = Display::open()?;
     let scratch = std::env::temp_dir().join(format!("nsxiv-ng-speed-{}", std::process::id()));
     make_scratch(&scratch)?;
     let config = scratch.join("config");
     fs::create_dir(&config)?;
     let bench = Bench {
-        display: Display::open()?,
+        display,
         flags,
         viewer,
         config,

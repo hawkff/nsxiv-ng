@@ -106,15 +106,11 @@ fn truncated_head(s: &str, width: i32, mut measure: impl FnMut(&str) -> i32) -> 
     if measure(s) <= width {
         return s.to_owned();
     }
-    let mut rest = s;
-    while let Some(c) = rest.chars().next() {
-        rest = &rest[c.len_utf8()..];
-        let cut = format!("…{rest}");
-        if !rest.is_empty() && measure(&cut) <= width {
-            return cut;
-        }
-    }
-    String::new()
+    // a name gets no wider as its head goes, so the first cut that fits is searched for by halves
+    let cuts: Vec<usize> = s.char_indices().skip(1).map(|(at, _)| at).collect();
+    let first = cuts.partition_point(|&at| measure(&format!("…{}", &s[at..])) > width);
+    cuts.get(first)
+        .map_or_else(String::new, |&at| format!("…{}", &s[at..]))
 }
 
 #[cfg(test)]
