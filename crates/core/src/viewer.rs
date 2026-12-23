@@ -430,9 +430,10 @@ impl Viewer {
 
     /// A preview of the image [`Effect::Load`] asked for came ahead of it, which is `size` large:
     /// the window fits the image, and the view places it, as they will for the image itself. No
-    /// effects where the viewer waits for no new image, and the preview shows nothing.
+    /// effects where the viewer waits for no new image, or has a preview of it, as of a decode
+    /// that began before, and the preview shows nothing.
     pub fn preview(&mut self, size: Size) -> Vec<Effect> {
-        if self.pending.as_ref().is_none_or(|p| p.reload) {
+        if self.previewed.is_some() || self.pending.as_ref().is_none_or(|p| p.reload) {
             return Vec::new();
         }
         self.previewed = Some(size);
@@ -1249,7 +1250,8 @@ impl Viewer {
         let mapped = self.keys.iter().rev().find(|(key, _)| key == k).cloned();
         let k = match &mapped {
             Some((_, Some(does))) => does,
-            Some((_, None)) => return false,
+            // taken, so a frontend neither beeps nor quits on C-c for it
+            Some((_, None)) => return true,
             None => k,
         };
         if k.ctrl {
@@ -2514,6 +2516,7 @@ mod tests {
         assert!(v.preview(size).contains(&Effect::FitWindow));
         assert_eq!(v.fitted_size(), Some(size));
         assert!(v.image().is_none() && v.awaited() == Some(request));
+        assert_eq!(v.preview(size), [], "a second one");
         // zoomed and turned meanwhile, the image takes the view as it is
         v.key(&Keystroke::new("="));
         v.key(&Keystroke::new(">"));
@@ -2578,7 +2581,7 @@ mod tests {
         assert_eq!(v.current(), 0);
         press(&mut v, "F1");
         assert_eq!(v.current(), 4);
-        assert_eq!(v.key(&Keystroke::new("q")), None, "q does nothing");
+        assert_eq!(v.key(&Keystroke::new("q")), Some(vec![]), "q does nothing");
         assert!(
             matches!(v.quit()[..], [Effect::Quit { .. }]),
             "as a window's close"

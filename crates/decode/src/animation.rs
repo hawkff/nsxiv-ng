@@ -328,14 +328,15 @@ fn open(path: &Path, max_bytes: u64) -> Option<Opened> {
 
 // JPEG XL's frames, which its decoder composes and turns itself.
 fn open_jxl(reader: BufReader<File>, max_bytes: u64) -> Option<Opened> {
-    let mut decoder = jpegxl::JxlDecoder::new(reader, max_bytes).ok()?;
+    // a fifth for each frame's samples: the one being decoded and up to four kept for those
+    // after it, each of which may be larger than the image
+    let mut decoder = jpegxl::JxlDecoder::new(reader, max_bytes / 5).ok()?;
     if !decoder.is_animated() {
         return None;
     }
     let ((width, height), orientation, icc) = metadata(&mut decoder);
     let frame_bytes = (u64::from(width) * u64::from(height)).saturating_mul(4);
-    // the frame being decoded and up to four kept for those after it, four floats a pixel each,
-    // then the frame's samples and its RGBA
+    // those five frames, four floats a pixel each, then the frame's samples and its RGBA
     if frame_bytes.saturating_mul(5 * 4 + 2) > max_bytes {
         return None;
     }

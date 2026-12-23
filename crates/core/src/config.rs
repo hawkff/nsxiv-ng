@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use toml::de::{DeTable, DeValue};
 
-use crate::viewer::Keystroke;
+use crate::file_list::FileEntry;
+use crate::options::Options;
+use crate::viewer::{Keystroke, Viewer};
 
 /// The program's name, which the binary, the window class and the config directory use.
 pub const APP_NAME: &str = "nsxiv-ng";
@@ -394,10 +396,16 @@ fn keystroke(text: &str) -> Option<Keystroke> {
     })
 }
 
-// Whether the viewer may have a binding for the key: of those that go by a name, it has a few.
+// Whether the viewer has a binding for the key, for an image or in the grid.
 fn bound(key: &Keystroke) -> bool {
-    let named = ["Return", "BackSpace", "Left", "Right", "Up", "Down"];
-    key.key.chars().count() == 1 || named.contains(&key.key.as_str())
+    [false, true].into_iter().any(|thumbnail_mode| {
+        let options = Options {
+            thumbnail_mode,
+            ..Options::default()
+        };
+        let files = vec![FileEntry::new(PathBuf::from("a"))];
+        Viewer::new(options, files).key(key).is_some()
+    })
 }
 
 fn color(v: &DeValue<'_>) -> Option<[u8; 3]> {
@@ -490,7 +498,7 @@ show_bar = true
 
     #[test]
     fn a_key_the_table_cannot_take_is_told_with_its_line_and_the_others_count() {
-        let text = "show_bar = true\n[keys]\nn = 'j'\nm = 'Retrun'\n'' = 'k'\nw = 5\n'C-Up' = 'g'";
+        let text = "show_bar = true\n[keys]\nn = 'j'\nm = 'Retrun'\n'' = 'k'\nw = 5\n'C-Up' = 'g'\nz = 'C-Return'\ny = 'y'";
         let (config, warnings) = Config::parse(text);
         let key = |key: &str, ctrl| Keystroke {
             key: key.to_owned(),
@@ -503,7 +511,8 @@ show_bar = true
         assert!(config.show_bar && pairs.iter().all(|pair| config.keys.contains(pair)));
         assert_eq!(config.keys.len(), 2);
         let told: Vec<_> = warnings.iter().map(|w| &w[..13]).collect();
-        assert_eq!(told, ["line 4: keys:", "line 5: keys:", "line 6: keys:"]);
+        let expected = [4, 5, 6, 8, 9].map(|line| format!("line {line}: keys:"));
+        assert_eq!(told, expected);
         let (config, warnings) = Config::parse("keys = 1");
         assert!(config.keys.is_empty() && warnings.len() == 1);
     }

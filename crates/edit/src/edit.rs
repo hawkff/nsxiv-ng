@@ -14,7 +14,7 @@ use nsxiv_ng_render::text::tiny_skia::{IntSize, Pixmap};
 use nsxiv_ng_render::{Canvas, Colors};
 
 use crate::annotation::distance;
-use crate::draw::{Drawn, crop_area};
+use crate::draw::{Drawn, crop};
 use crate::{
     Annotation, CensorMode, EMOJIS, FillMode, PALETTE, Recognition, Recognize, Rgb, RgbaImage,
     Tool, find_pii,
@@ -315,8 +315,8 @@ impl Edit {
             }
             self.handle = None;
             let families = &self.families;
-            // of several crops only the last counts, and shows
-            let crop = self.annotations.iter().rposition(|a| a.tool == Tool::Crop);
+            // of several crops one counts, and shows
+            let crop = crop(&self.annotations, &self.base).map(|(i, _)| i);
             let hit = (self.annotations.iter().enumerate())
                 .rev()
                 .find(|&(i, a)| {
@@ -428,7 +428,7 @@ impl Edit {
             Tool::Pencil | Tool::Marker => {}
             _ if distance(p, self.drag_start) <= 3.0 => return vec![Response::Redraw],
             // one beside the image crops to nothing
-            Tool::Crop if crop_area(std::slice::from_ref(&d), &self.base).is_none() => {
+            Tool::Crop if crop(std::slice::from_ref(&d), &self.base).is_none() => {
                 return vec![Response::Redraw];
             }
             _ => {
@@ -615,6 +615,10 @@ impl Edit {
         if a.tool == Tool::Badge {
             self.badge += 1;
         }
+        // a crop before it, which may be selected, counts no more
+        if a.tool == Tool::Crop {
+            self.selection = None;
+        }
         self.annotations.push(a);
     }
 
@@ -776,9 +780,8 @@ impl Edit {
             Tool::Stamp => parts.push(EMOJIS[self.emoji].to_owned()),
             Tool::Badge => parts.push(format!("#{}", self.badge)),
             Tool::Crop => {
-                let drawn = self.drawing.as_slice();
-                let area = crop_area(drawn, &self.base);
-                if let Some(area) = area.or_else(|| crop_area(&self.annotations, &self.base)) {
+                let drawn = crop(self.drawing.as_slice(), &self.base);
+                if let Some((_, area)) = drawn.or_else(|| crop(&self.annotations, &self.base)) {
                     parts.push(format!("{}x{}", area.width(), area.height()));
                 }
             }
@@ -1602,6 +1605,12 @@ mod tests {
             "{}",
             left(&edit)
         );
+        // the crop before selected, the later one done again lets go of it
+        key(&mut edit, "v");
+        stroke(&mut edit, &mut text, &[p(20.0, 180.0)]);
+        assert_eq!(edit.selection, Some(edit.annotations[1].id));
+        key(&mut edit, "U");
+        assert_eq!(edit.selection, None);
     }
 
     #[test]

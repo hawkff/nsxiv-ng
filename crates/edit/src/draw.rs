@@ -249,7 +249,7 @@ impl Edit {
         let mut target = frame.as_mut();
         draw_all(&mut target, transform, &all, &mut scene, text);
         // what the crop leaves out
-        if let Some(area) = crop_area(&all, &self.base) {
+        if let Some((_, area)) = crop(&all, &self.base) {
             dim_around(&mut target, transform, &self.base, [area.to_rect()]);
         }
         let selected = (self.selection).and_then(|id| all.iter().find(|a| a.id == id));
@@ -348,23 +348,26 @@ impl Edit {
             &mut scene,
             text,
         );
-        let cut = crop_area(&self.annotations, &self.base).and_then(|area| pixmap.clone_rect(area));
+        let cut = crop(&self.annotations, &self.base).and_then(|(_, area)| pixmap.clone_rect(area));
         RgbaImage::from_pixmap(cut.unwrap_or(pixmap))
     }
 }
 
-/// What the last crop among `annotations` keeps of `base`, in whole pixels: the nearest to its
-/// edges. None without one, or for one that holds no pixel.
-pub(crate) fn crop_area(annotations: &[Annotation], base: &Pixmap) -> Option<IntRect> {
-    let crop = annotations.iter().rfind(|a| a.tool == Tool::Crop)?;
-    let r = crop.rect();
+/// The crop that counts: the last among `annotations` that keeps a pixel of `base`, as one moved
+/// off it does not, with what it keeps, in whole pixels, the nearest to its edges.
+pub(crate) fn crop(annotations: &[Annotation], base: &Pixmap) -> Option<(usize, IntRect)> {
     let edge = |v: f64, size: u32| v.round().clamp(0.0, f64::from(size)) as i32;
-    IntRect::from_ltrb(
-        edge(r.x, base.width()),
-        edge(r.y, base.height()),
-        edge(r.max_x(), base.width()),
-        edge(r.max_y(), base.height()),
-    )
+    let crops = (annotations.iter().enumerate()).filter(|(_, a)| a.tool == Tool::Crop);
+    crops.rev().find_map(|(i, a)| {
+        let r = a.rect();
+        let area = IntRect::from_ltrb(
+            edge(r.x, base.width()),
+            edge(r.y, base.height()),
+            edge(r.max_x(), base.width()),
+            edge(r.max_y(), base.height()),
+        )?;
+        Some((i, area))
+    })
 }
 
 /// Dims the image but for `clear`, even-odd: where two of them overlap, it dims again.
@@ -1101,7 +1104,8 @@ mod tests {
         let flat = edit.flattened(&mut text);
         assert_eq!((flat.width, flat.height), (24, 20));
         assert_eq!(flat.rgba, cut(40, 10, 24, 20));
-        edit.annotations.pop();
+        // moved off the image it keeps nothing, and the one before counts
+        edit.annotations[1] = edit.annotations[1].moved(Point { x: 80.0, y: 0.0 });
         assert_eq!(edit.flattened(&mut text).rgba, cut(0, 0, 5, 5));
         // on screen the rest dims, and what it keeps stays
         edit.resize(Size {

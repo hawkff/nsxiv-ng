@@ -1299,8 +1299,13 @@ fn input(driver: &mut Driver<Terminal>, bytes: &[u8]) {
     let keys = terminal.input.take(bytes);
     let waiting = terminal.input.waiting();
     for run in keys.chunk_by(|a, b| a == b) {
-        for key in &run[..keys::counted(run.len(), driver.typing())] {
+        let typing = driver.typing();
+        for key in &run[..keys::counted(run.len(), typing)] {
             pressed(driver, key.clone());
+            // the rest of a run that ended the text, as BackSpace does, is no more keys
+            if typing && !driver.typing() {
+                break;
+            }
         }
     }
     if gone {
