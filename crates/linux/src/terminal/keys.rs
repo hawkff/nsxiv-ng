@@ -12,7 +12,7 @@ pub const REPLY_MAX: usize = 1024;
 
 /// The keys in a burst of terminal input, named as on X11: printable text as typed, control
 /// bytes as C-letter, the usual escape sequences by keysym name, None for a key with no name.
-/// An escape sequence the burst ends inside comes back as the rest, to join the next burst; a
+/// An escape sequence, or a character of several bytes, the burst ends inside comes back as the rest, to join the next burst; a
 /// rest of a lone ESC that no more bytes follow is the Escape key, and ESC _ is Alt and `_`.
 /// Kitty graphics replies, from ESC _ G to ESC \, are no keys. A sequence or a reply longer than
 /// `SEQUENCE_MAX` or `REPLY_MAX` is malformed: it ends there as one key without a name, and the
@@ -95,6 +95,21 @@ pub fn keys(bytes: &[u8]) -> (Vec<Option<Keystroke>>, &[u8]) {
             i = end + 1;
             continue;
         }
+        if b >= 0x80 {
+            // a character that is not ASCII, by its text; one the burst ends inside waits
+            let next = &bytes[i..bytes.len().min(i + 4)];
+            let valid = match std::str::from_utf8(next) {
+                Ok(text) => text,
+                Err(e) if e.valid_up_to() == 0 && e.error_len().is_none() => {
+                    return (keys, &bytes[i..]);
+                }
+                Err(e) => std::str::from_utf8(&next[..e.valid_up_to()]).unwrap_or_default(),
+            };
+            let c = valid.chars().next();
+            keys.push(c.map(|c| Keystroke::new(&c.to_string())));
+            i += c.map_or(1, char::len_utf8);
+            continue;
+        }
         i += 1;
         match b {
             0x0d => keys.push(Some(Keystroke::new("Return"))),
@@ -105,8 +120,7 @@ pub fn keys(bytes: &[u8]) -> (Vec<Option<Keystroke>>, &[u8]) {
             0x1e => keys.push(Some(Keystroke::ctrl("6"))),
             0x01..=0x1a => keys.push(Some(Keystroke::ctrl(&char::from(b + 0x60).to_string()))),
             0x20..=0x7e => keys.push(Some(Keystroke::new(&char::from(b).to_string()))),
-            0x80..=0xbf => {}     // the rest of a character that is not ASCII
-            _ => keys.push(None), // another control byte, or a character that is not ASCII
+            _ => keys.push(None), // another control byte
         }
     }
     (keys, &[])
@@ -149,14 +163,11 @@ fn sequence_name(last: u8, first: Option<&str>, ss3: bool) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// A key held over slow frames repeats faster than they draw: a run of three or more of one
-/// key in one burst counts once, while a double tap still counts twice.
-pub fn collapsing_repeats(keys: &[Option<Keystroke>]) -> Vec<Option<Keystroke>> {
-    let mut out = Vec::new();
-    for run in keys.chunk_by(|a, b| a == b) {
-        out.extend_from_slice(if run.len() >= 3 { &run[..1] } else { run });
-    }
-    out
+/// How many of a run of one key in one burst count: a key held over slow frames repeats faster
+/// than they draw, so three or more count once, while a double tap still counts twice, and so
+/// does all of `typing` text.
+pub fn counted(run: usize, typing: bool) -> usize {
+    if run >= 3 && !typing { 1 } else { run }
 }
 
 #[cfg(test)]
@@ -184,7 +195,7 @@ mod tests {
             key("Delete"),
             key("F1"),
             ctrl(" "),
-            None,
+            key("é"),
             key("j"), // Alt-j is j, as on X11
         ];
         assert_eq!(keys, named);
@@ -313,13 +324,16 @@ mod tests {
     }
 
     #[test]
+    fn a_character_of_several_bytes_waits_for_its_last_one() {
+        let text = "/é猫".as_bytes();
+        assert_eq!(keys(&text[..5]), (vec![key("/"), key("é")], &text[3..5]));
+        assert_eq!(keys(text).0, [key("/"), key("é"), key("猫")]);
+        assert_eq!(keys(b"\xc3j\xff").0, [None, key("j"), None], "broken ones");
+    }
+
+    #[test]
     fn a_held_keys_repeats_count_once_and_a_double_tap_twice() {
-        let mut held = vec![key("j"); 5];
-        held.extend([key("k"), key("k")]);
-        assert_eq!(collapsing_repeats(&held), [key("j"), key("k"), key("k")]);
-        assert_eq!(
-            collapsing_repeats(&[None, None, None, key("j")]),
-            [None, key("j")]
-        );
+        assert_eq!([1, 2, 3, 9].map(|run| counted(run, false)), [1, 2, 1, 1]);
+        assert_eq!(counted(3, true), 3, "the zeros of a name typed");
     }
 }

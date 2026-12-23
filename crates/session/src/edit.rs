@@ -94,11 +94,15 @@ impl Session {
         self.editing.is_some()
     }
 
-    /// Whether the session's own text line is open, for a frontend without a field: it takes
-    /// the keys through [`Session::key`], a key named by one character typing that character.
-    /// A frontend passes a key that types a character as that character, then, where the key's
-    /// name is another, as X11 names é `eacute`.
+    /// Whether the keys type text, in the session's own text line, for a frontend without a
+    /// field, or after `/`: it takes them through [`Session::key`], a key named by one character
+    /// typing that character. A frontend passes a key that types a character as that character,
+    /// then, where the key's name is another, as X11 names é `eacute`.
     pub fn typing(&self) -> bool {
+        self.line_open() || self.viewer.finding()
+    }
+
+    fn line_open(&self) -> bool {
         self.editing.as_ref().is_some_and(|e| e.line.is_some())
     }
 
@@ -148,7 +152,7 @@ impl Session {
     pub(crate) fn edit_resized(&mut self, before: Size) -> Vec<Request> {
         let canvas = self.canvas();
         // the session's own line ends at once
-        if self.typing() && canvas != before {
+        if self.line_open() && canvas != before {
             let mut requests = self.end_line();
             requests.extend(self.edit_resized(before));
             return one_redraw(requests);
@@ -271,7 +275,7 @@ impl Session {
     // and goes on once its text is in.
     pub(crate) fn edit_press(&mut self, at: Point, time: u32, clicks: Option<u32>) -> Vec<Request> {
         // the session's own line ends at once, and the press goes on
-        if self.typing() {
+        if self.line_open() {
             let mut requests = self.end_line();
             requests.extend(self.edit_press(at, time, clicks));
             return one_redraw(requests);

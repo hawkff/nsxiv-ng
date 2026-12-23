@@ -20,10 +20,13 @@ use objc2_image_io::{
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
+use crate::OnPreview;
+
 /// Decodes a HEIC or AVIF file's primary image as straight-alpha RGBA in sRGB, refusing one
 /// whose decode would pass `max_bytes`, at its full size, or with a `side` scaled down so its
 /// longer side is that, where that is smaller, by ImageIO's own thumbnail call. With a
-/// `share`, the decode waits, once the size is known, for room in its budget.
+/// `share`, the decode waits, once the size is known, for room in its budget. The thumbnail
+/// embedded in a large image decoded whole goes to `preview` first.
 // shortcut: a HEIC sequence shows the image its source names primary; decode its frames as an
 // animation once sequences are seen in use
 pub(crate) fn decode(
@@ -31,6 +34,7 @@ pub(crate) fn decode(
     max_bytes: u64,
     side: u32,
     share: Option<&DecodeShare>,
+    preview: OnPreview,
 ) -> Result<Image, DecodeError> {
     // the file's bytes stand twice, read and copied for ImageIO, before any property is read:
     // a file that would pass the cap so is refused by its length, then by a read cut short, as
@@ -93,7 +97,21 @@ pub(crate) fn decode(
     if let Some(share) = share {
         share.take(plan.needed);
     }
-    let image = thumbnail(&source, index, plan.side).ok_or_else(|| failed(&source))?;
+    if side == 0
+        && crate::previewed(plan.full)
+        && let Some(small) = thumbnail(&source, index, None)
+        && let (Ok(width), Ok(height)) = (
+            u32::try_from(CGImage::width(Some(&small))),
+            u32::try_from(CGImage::height(Some(&small))),
+        )
+        // no larger than the image, which the cap was held to
+        && width <= plan.full.0
+        && crate::same_shape((width, height), plan.full)
+        && let Some(image) = draw(&small)
+    {
+        preview(plan.full, image);
+    }
+    let image = thumbnail(&source, index, Some(plan.side)).ok_or_else(|| failed(&source))?;
     drop(source);
     // the image ImageIO gave, held to the size planned and paid for before its buffer is made
     let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
@@ -161,21 +179,27 @@ fn peak(full: (u32, u32), out: (u32, u32), file: usize) -> u64 {
 const FULL: u64 = 9;
 
 // The image at index `index`, oriented, its longer side `side`: ImageIO's thumbnail call, made
-// from the full image, which applies the file's orientation in the same step.
-fn thumbnail(source: &CGImageSource, index: usize, side: u32) -> Option<CFRetained<CGImage>> {
-    let always = CFBoolean::new(true);
-    let size = CFNumber::new_i64(i64::from(side));
+// from the full image, which applies the file's orientation in the same step; without a side,
+// the thumbnail the file holds, where it holds one.
+fn thumbnail(
+    source: &CGImageSource,
+    index: usize,
+    side: Option<u32>,
+) -> Option<CFRetained<CGImage>> {
+    let yes = CFBoolean::new(true);
+    let size = CFNumber::new_i64(i64::from(side.unwrap_or(0)));
     // SAFETY: ImageIO's own constant keys
     let keys: [&CFString; 4] = unsafe {
         [
-            kCGImageSourceCreateThumbnailFromImageAlways,
             kCGImageSourceCreateThumbnailWithTransform,
+            kCGImageSourceCreateThumbnailFromImageAlways,
             kCGImageSourceShouldCacheImmediately,
             kCGImageSourceThumbnailMaxPixelSize,
         ]
     };
-    let values: [&CFType; 4] = [always, always, always, &size];
-    let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
+    let values: [&CFType; 4] = [yes, yes, yes, &size];
+    let count = if side.is_some() { 4 } else { 1 };
+    let options = CFDictionary::<CFString, CFType>::from_slices(&keys[..count], &values[..count]);
     // SAFETY: the options' keys are strings and their values CF objects, as ImageIO reads them
     unsafe { source.thumbnail_at_index(index, Some(options.as_opaque())) }
 }
@@ -239,14 +263,18 @@ mod tests {
 
     // A HEIC of 64 × 32 pixels drawn by `paint`, with orientation `orientation`.
     fn heic(orientation: i32, paint: impl Fn(&CGContext)) -> Vec<u8> {
+        heic_of((64, 32), orientation, paint)
+    }
+
+    fn heic_of(size: (usize, usize), orientation: i32, paint: impl Fn(&CGContext)) -> Vec<u8> {
         // SAFETY: CoreGraphics' own constant name
         let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
         // SAFETY: no buffer, so CoreGraphics allocates its own
         let context = unsafe {
             CGBitmapContextCreate(
                 std::ptr::null_mut(),
-                64,
-                32,
+                size.0,
+                size.1,
                 8,
                 0,
                 Some(&srgb),
@@ -277,9 +305,20 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("nsxiv-ng-{name}-{}.heic", std::process::id()));
         std::fs::write(&path, heic).unwrap();
-        let image = decode(File::open(&path).unwrap(), 1 << 30, 0, None).unwrap();
+        let image = decode(File::open(&path).unwrap(), 1 << 30, 0, None, &mut |_, _| {}).unwrap();
         std::fs::remove_file(&path).unwrap();
         image
+    }
+
+    #[test]
+    fn a_large_heic_that_holds_no_thumbnail_gives_no_preview() {
+        let path = std::env::temp_dir().join(format!("nsxiv-ng-none-{}.heic", std::process::id()));
+        std::fs::write(&path, heic_of((2000, 1200), 1, |_| {})).unwrap();
+        let mut previews = 0;
+        let file = File::open(&path).unwrap();
+        let image = decode(file, 1 << 30, 0, None, &mut |_, _| previews += 1).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((image.width, previews), (2000, 0));
     }
 
     #[test]
@@ -360,13 +399,13 @@ mod tests {
         let file = open();
         let mut kept = file.try_clone().unwrap();
         assert_eq!(
-            decode(file, 2 * length - 1, 0, None).map(|i| i.width),
+            decode(file, 2 * length - 1, 0, None, &mut |_, _| {}).map(|i| i.width),
             Err(DecodeError::TooLarge { size: None })
         );
         assert_eq!(kept.stream_position().unwrap(), 0, "no byte of it was read");
         // twice its length passes, and the pixels then tell
         assert!(matches!(
-            decode(open(), 2 * length, 0, None),
+            decode(open(), 2 * length, 0, None, &mut |_, _| {}),
             Err(DecodeError::TooLarge {
                 size: Some((320, 200))
             })
@@ -382,7 +421,7 @@ mod tests {
         });
         let file = File::from(std::os::fd::OwnedFd::from(reader));
         assert_eq!(
-            decode(file, 2048, 0, None).map(|i| i.width),
+            decode(file, 2048, 0, None, &mut |_, _| {}).map(|i| i.width),
             Err(DecodeError::TooLarge { size: None })
         );
         feeder.join().unwrap();

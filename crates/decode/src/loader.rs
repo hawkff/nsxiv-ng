@@ -108,8 +108,8 @@ impl Loader {
     /// Decodes the file for the viewer's request and passes the answer to `deliver`. The
     /// viewer waits for one request at a time, so an earlier request stops getting an answer,
     /// though one already on its way may still arrive, and a decode under way still fills the
-    /// cache. A decode of the file already under way answers the request.
-    pub fn load(&self, request: u64, path: PathBuf) {
+    /// cache. A decode of the file already under way answers the request, and true says so.
+    pub fn load(&self, request: u64, path: PathBuf) -> bool {
         let mut state = self.shared.state.lock().unwrap();
         for running in &mut state.running {
             running.answer = None;
@@ -117,11 +117,9 @@ impl Loader {
         state.cache.pinned = Some(path.clone());
         // joined here, under the lock, a decode cannot end unseen before a worker gets to it;
         // a decode that began before an invalidation may hold old pixels, so it answers nothing
-        match state
-            .running
-            .iter_mut()
-            .find(|r| r.path == path && !r.stale)
-        {
+        let running = (state.running.iter_mut()).find(|r| r.path == path && !r.stale);
+        let joined = running.is_some();
+        match running {
             Some(running) => {
                 running.answer = Some(request);
                 state.current = None;
@@ -130,6 +128,7 @@ impl Loader {
         }
         drop(state);
         self.shared.wake.notify_all();
+        joined
     }
 
     /// Decodes these files into the cache, in this order, while a worker besides the one kept

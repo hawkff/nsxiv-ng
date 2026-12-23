@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use toml::de::{DeTable, DeValue};
 
+use crate::file_list::FileEntry;
+use crate::options::Options;
+use crate::viewer::{Keystroke, Viewer};
+
 /// The program's name, which the binary, the window class and the config directory use.
 pub const APP_NAME: &str = "nsxiv-ng";
 
@@ -76,6 +80,8 @@ pub struct Config {
     pub animation_budget_mib: u64,
     /// The status bar shows at start; `b` shows and hides it, and `-b` starts it hidden.
     pub show_bar: bool,
+    /// Keys that do what another key does without this list, or nothing.
+    pub keys: Vec<(Keystroke, Option<Keystroke>)>,
 }
 
 /// Which of [`Config`]'s colors its file set, a flag each, named as the color.
@@ -116,6 +122,7 @@ impl Default for Config {
             max_image_percent: 25.0,
             animation_budget_mib: 256,
             show_bar: false,
+            keys: Vec::new(),
         }
     }
 }
@@ -167,6 +174,26 @@ impl Config {
             let key: &str = key.get_ref();
             if key == "thumb_size_index" {
                 index_line = Some(at);
+            }
+            if key == "keys"
+                && let Some(keys) = value.get_ref().as_table()
+            {
+                for (key, does) in keys {
+                    let from = keystroke(key.get_ref());
+                    let to = match does.get_ref().as_str() {
+                        Some("") => Some(None),
+                        does => does.and_then(keystroke).filter(bound).map(Some),
+                    };
+                    match from.zip(to) {
+                        Some(pair) => config.keys.push(pair),
+                        None => {
+                            let at = line(key.span().start);
+                            let wanted = "expected a key and the key it acts as, as n = \"j\"";
+                            warnings.push((at, format!("keys: {}: {wanted}", key.get_ref())));
+                        }
+                    }
+                }
+                continue;
             }
             match config.set(key, value.get_ref()) {
                 Ok(true) => {}
@@ -277,6 +304,7 @@ impl Config {
             }
             "animation_budget_mib" => self.animation_budget_mib = mib(v).ok_or(MIB)?,
             "show_bar" => self.show_bar = v.as_bool().ok_or("true or false")?,
+            "keys" => return Err("a table of keys, as n = \"j\" under [keys]"),
             _ => return Ok(false),
         }
         Ok(true)
@@ -351,6 +379,33 @@ fn levels(v: &DeValue<'_>, gap: f64) -> Option<Vec<f64>> {
         .map(|x| number(x.get_ref(), |_| true))
         .collect::<Option<Vec<f64>>>()?;
     ascending(&list, gap).then_some(list)
+}
+
+// A key as the README names it: a character, or a name of ASCII letters, digits and _, as
+// Return, with C- before it for Control.
+fn keystroke(text: &str) -> Option<Keystroke> {
+    let (ctrl, key) = match text.strip_prefix("C-") {
+        Some(key) if !key.is_empty() => (true, key),
+        _ => (false, text),
+    };
+    let key = if key == "Space" { " " } else { key };
+    let named = key.len() > 1 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    (named || key.chars().count() == 1).then(|| Keystroke {
+        key: key.to_owned(),
+        ctrl,
+    })
+}
+
+// Whether the viewer has a binding for the key, for an image or in the grid.
+fn bound(key: &Keystroke) -> bool {
+    [false, true].into_iter().any(|thumbnail_mode| {
+        let options = Options {
+            thumbnail_mode,
+            ..Options::default()
+        };
+        let files = vec![FileEntry::new(PathBuf::from("a"))];
+        Viewer::new(options, files).key(key).is_some()
+    })
 }
 
 fn color(v: &DeValue<'_>) -> Option<[u8; 3]> {
@@ -436,8 +491,30 @@ show_bar = true
             max_image_percent: 50.0,
             animation_budget_mib: 1024,
             show_bar: true,
+            keys: Vec::new(),
         };
         assert_eq!(Config::parse(text), (expected, vec![]));
+    }
+
+    #[test]
+    fn a_key_the_table_cannot_take_is_told_with_its_line_and_the_others_count() {
+        let text = "show_bar = true\n[keys]\nn = 'j'\nm = 'Retrun'\n'' = 'k'\nw = 5\n'C-Up' = 'g'\nz = 'C-Return'\ny = 'y'";
+        let (config, warnings) = Config::parse(text);
+        let key = |key: &str, ctrl| Keystroke {
+            key: key.to_owned(),
+            ctrl,
+        };
+        let pairs = [
+            (key("n", false), Some(key("j", false))),
+            (key("Up", true), Some(key("g", false))),
+        ];
+        assert!(config.show_bar && pairs.iter().all(|pair| config.keys.contains(pair)));
+        assert_eq!(config.keys.len(), 2);
+        let told: Vec<_> = warnings.iter().map(|w| &w[..13]).collect();
+        let expected = [4, 5, 6, 8, 9].map(|line| format!("line {line}: keys:"));
+        assert_eq!(told, expected);
+        let (config, warnings) = Config::parse("keys = 1");
+        assert!(config.keys.is_empty() && warnings.len() == 1);
     }
 
     #[test]

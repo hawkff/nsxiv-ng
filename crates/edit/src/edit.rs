@@ -14,7 +14,7 @@ use nsxiv_ng_render::text::tiny_skia::{IntSize, Pixmap};
 use nsxiv_ng_render::{Canvas, Colors};
 
 use crate::annotation::distance;
-use crate::draw::Drawn;
+use crate::draw::{Drawn, crop};
 use crate::{
     Annotation, CensorMode, EMOJIS, FillMode, PALETTE, Recognition, Recognize, Rgb, RgbaImage,
     Tool, find_pii,
@@ -315,7 +315,14 @@ impl Edit {
             }
             self.handle = None;
             let families = &self.families;
-            let hit = (self.annotations.iter()).rposition(|a| a.hit(p, text, families));
+            // of several crops one counts, and shows
+            let crop = crop(&self.annotations, &self.base).map(|(i, _)| i);
+            let hit = (self.annotations.iter().enumerate())
+                .rev()
+                .find(|&(i, a)| {
+                    (a.tool != Tool::Crop || Some(i) == crop) && a.hit(p, text, families)
+                })
+                .map(|(i, _)| i);
             let mut out = vec![Response::Redraw];
             match hit {
                 Some(i) => {
@@ -420,6 +427,10 @@ impl Edit {
             Tool::Pencil | Tool::Marker if d.points.len() < 2 => return vec![Response::Redraw],
             Tool::Pencil | Tool::Marker => {}
             _ if distance(p, self.drag_start) <= 3.0 => return vec![Response::Redraw],
+            // one beside the image crops to nothing
+            Tool::Crop if crop(std::slice::from_ref(&d), &self.base).is_none() => {
+                return vec![Response::Redraw];
+            }
             _ => {
                 let (w, h) = (f64::from(self.base.width()), f64::from(self.base.height()));
                 d.end = Point {
@@ -516,6 +527,7 @@ impl Edit {
             "s" => Some(Tool::Stamp),
             "c" => Some(Tool::Censor),
             "h" => Some(Tool::Spotlight),
+            "x" => Some(Tool::Crop),
             _ => None,
         };
         if let Some(chosen) = chosen {
@@ -602,6 +614,10 @@ impl Edit {
         };
         if a.tool == Tool::Badge {
             self.badge += 1;
+        }
+        // a crop before it, which may be selected, counts no more
+        if a.tool == Tool::Crop {
+            self.selection = None;
         }
         self.annotations.push(a);
     }
@@ -763,6 +779,12 @@ impl Edit {
             Tool::Censor => parts.push(self.censor.name().to_owned()),
             Tool::Stamp => parts.push(EMOJIS[self.emoji].to_owned()),
             Tool::Badge => parts.push(format!("#{}", self.badge)),
+            Tool::Crop => {
+                let drawn = crop(self.drawing.as_slice(), &self.base);
+                if let Some((_, area)) = drawn.or_else(|| crop(&self.annotations, &self.base)) {
+                    parts.push(format!("{}x{}", area.width(), area.height()));
+                }
+            }
             _ => {}
         }
         parts.push(format!("w{}", self.line_width));
@@ -1547,6 +1569,48 @@ mod tests {
         let pii = job(key(&mut edit, "P"));
         let beep = edit.recognized(pii, Recognition::Text(String::new(), words));
         assert_eq!((beep, edit.annotations.len()), (vec![Response::Beep], 2));
+    }
+
+    #[test]
+    fn a_crop_is_undone_taken_by_its_edge_and_not_drawn_beside_the_image() {
+        let (mut edit, mut text) = (edit(), text());
+        key(&mut edit, "r");
+        stroke(&mut edit, &mut text, &[p(100.0, 100.0), p(150.0, 150.0)]);
+        key(&mut edit, "x");
+        stroke(&mut edit, &mut text, &[p(20.0, 20.0), p(300.0, 200.0)]);
+        stroke(&mut edit, &mut text, &[p(50.0, 50.0), p(250.0, 250.0)]);
+        assert!(
+            left(&edit).starts_with("EDIT [crop] | 200x200 |"),
+            "{}",
+            left(&edit)
+        );
+        // in the margin beside the image, which shows from 0 to 400
+        stroke(&mut edit, &mut text, &[p(410.0, 10.0), p(450.0, 90.0)]);
+        assert_eq!(edit.annotations.len(), 3);
+        // a click in the crop takes what is under it, one on its edge the crop, and one on the
+        // edge of the crop before nothing
+        key(&mut edit, "v");
+        for (at, id) in [
+            (p(100.0, 125.0), Some(edit.annotations[0].id)),
+            (p(50.0, 220.0), Some(edit.annotations[2].id)),
+            (p(20.0, 180.0), None),
+        ] {
+            stroke(&mut edit, &mut text, &[at]);
+            assert_eq!(edit.selection, id, "{at:?}");
+        }
+        key(&mut edit, "u");
+        key(&mut edit, "x");
+        assert!(
+            left(&edit).starts_with("EDIT [crop] | 280x180 |"),
+            "{}",
+            left(&edit)
+        );
+        // the crop before selected, the later one done again lets go of it
+        key(&mut edit, "v");
+        stroke(&mut edit, &mut text, &[p(20.0, 180.0)]);
+        assert_eq!(edit.selection, Some(edit.annotations[1].id));
+        key(&mut edit, "U");
+        assert_eq!(edit.selection, None);
     }
 
     #[test]

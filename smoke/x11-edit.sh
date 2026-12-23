@@ -8,8 +8,9 @@
 # PNG is larger than the server's largest request, must come through CLIPBOARD too, by INCR,
 # its pixels those of the image. Space held while a rectangle is drawn, then let go while the
 # focus is elsewhere, must count as up once the focus is back. A pencil stroke must keep the
-# points that queue while the viewer is busy. The bar, which starts hidden,
-# is shown with b before an edit whose coordinates are the image's. Every wait is bounded.
+# points that queue while the viewer is busy, and a crop cut the copy to what it keeps. The bar,
+# which starts hidden, is shown with b before an edit whose coordinates are the image's. Every
+# wait is bounded.
 #
 # runs on: debian arch
 # packages: imagemagick xvfb xdotool xclip x11-utils fonts-dejavu-core
@@ -186,6 +187,18 @@ paste_png "$pics/pencil.png"
 corner=$(differ "$pics/pencil.png[3x160+399+150]" "$pics/space.png[3x160+399+150]")
 [ "$corner" -gt 0 ] 2>/dev/null || fail "the pencil's stroke lost the points that queued"
 echo "x11-edit: the pencil's stroke kept the points that queued, $corner pixels at its corner"
+# x crops the copy to the drag, the red rectangle's corner from 150,120 on in it
+xdo key x
+xdo mousemove 100 100 mousedown 1 mousemove 300 200 mousemove 400 250 mouseup 1
+sleep 0.3
+xdo key ctrl+c
+sleep 0.5
+paste_png "$pics/cropped.png"
+size=$(magick identify -format '%wx%h' "$pics/cropped.png")
+[ "$size" = 300x150 ] || fail "the cropped copy is $size, not 300x150"
+off=$(differ "$pics/cropped.png" "$pics/pencil.png[300x150+100+100]")
+[ "$off" = 0 ] || fail "the cropped copy differs from that part of the image in $off pixels"
+echo "x11-edit: the crop cut the copy to $size"
 xdo key q
 sleep 0.3
 xdo key q

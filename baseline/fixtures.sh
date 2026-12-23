@@ -45,6 +45,10 @@ rm "$p3"
 # 64 pixels, and the disk with its alpha
 heif-enc -q 70 -t 64 -o "$out/gradient.heic" "$out/gradient.png"
 heif-enc -A -q 70 -o "$out/gradient.avif" "$out/gradient.png"
+# and one of two megapixels and more, which shows its thumbnail first
+magick -size 2000x1200 gradient:red-blue "$out/preview.png"
+heif-enc -q 30 -t 200 -o "$out/preview.heic" "$out/preview.png"
+rm "$out/preview.png"
 heif-enc -q 70 -o "$out/alpha.heic" "$out/alpha.png"
 # the muted red in Display P3 again, lossless: as nclx code points in AVIF, and in HEIC as the
 # ICC profile djxl writes
@@ -104,8 +108,8 @@ SIGNATURE = b"\x89PNG\r\n\x1a\n"
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-def header(width):
-    return SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, 6, 0, 0, 0))
+def header(width, color=6):
+    return SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, color, 0, 0, 0))
 
 def row(pixels):
     return zlib.compress(b"\0" + bytes(c for p in pixels for c in p), 9)
@@ -117,19 +121,25 @@ def png(path, pixels):
 # green and blue at alpha 0, and white at half alpha
 png(f"{out}/hidden.png", [R, (0, 255, 0, 0), (0, 0, 255, 0), HALF])
 # APNG: x, dispose (0 none, 1 background, 2 previous), blend (0 source, 1 over), pixels
-apng = [(0, 0, 0, [R, R, R, R]), (0, 1, 1, [G, CLEAR]), (1, 2, 0, [B, CLEAR]), (3, 0, 1, [HALF])]
-data = header(4) + chunk(b"acTL", struct.pack(">II", len(apng), 0))
-sequence = 0
-for x, dispose, blend, pixels in apng:
-    control = struct.pack(">IIIIIHHBB", sequence, len(pixels), 1, x, 0, 1, 10, dispose, blend)
-    data += chunk(b"fcTL", control)
-    if sequence == 0:
-        data += chunk(b"IDAT", row(pixels))
-        sequence += 1
-    else:
-        data += chunk(b"fdAT", struct.pack(">I", sequence + 1) + row(pixels))
-        sequence += 2
-open(f"{out}/disposal.apng", "wb").write(data + chunk(b"IEND", b""))
+def apng(path, color, frames):
+    data = header(4, color) + chunk(b"acTL", struct.pack(">II", len(frames), 0))
+    sequence = 0
+    for x, dispose, blend, pixels in frames:
+        control = struct.pack(">IIIIIHHBB", sequence, len(pixels), 1, x, 0, 1, 10, dispose, blend)
+        data += chunk(b"fcTL", control)
+        if sequence == 0:
+            data += chunk(b"IDAT", row(pixels))
+            sequence += 1
+        else:
+            data += chunk(b"fdAT", struct.pack(">I", sequence + 1) + row(pixels))
+            sequence += 2
+    open(path, "wb").write(data + chunk(b"IEND", b""))
+
+apng(f"{out}/disposal.apng", 6,
+     [(0, 0, 0, [R, R, R, R]), (0, 1, 1, [G, CLEAR]), (1, 2, 0, [B, CLEAR]), (3, 0, 1, [HALF])])
+# white in 8-bit gray, which each frame after the first takes a black pixel's place in
+apng(f"{frames}/gray.apng", 0,
+     [(0, 0, 0, [(255,)] * 4), (0, 0, 0, [(0,)]), (1, 0, 0, [(0,)]), (2, 0, 0, [(0,)])])
 # the GIF's and the WebP's frames, placed by the commands below
 for name, pixels in [("red", [R, R, R, R]), ("green", [G, G]), ("blue", [B, CLEAR]),
                      ("white", [W]), ("green-clear", [G, CLEAR]),
@@ -137,6 +147,9 @@ for name, pixels in [("red", [R, R, R, R]), ("green", [G, G]), ("blue", [B, CLEA
     png(f"{frames}/{name}.png", pixels)
 EOF
 cwebp -quiet -lossless -exact "$out/hidden.png" -o "$out/hidden.webp"
+# JPEG XL from the APNGs
+cjxl --quiet -d 0 "$out/disposal.apng" "$out/disposal.jxl"
+cjxl --quiet -d 0 "$frames/gray.apng" "$out/gray-frames.jxl"
 # GIF, whose transparent pixels always show what lies under them
 for name in red green blue white; do
 	magick "$frames/$name.png" "$frames/$name.gif"

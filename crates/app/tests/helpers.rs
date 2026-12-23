@@ -86,6 +86,35 @@ fn svg_decodes_in_a_helper_that_a_crash_or_a_stall_ends() {
 }
 
 #[test]
+fn a_large_heic_gives_the_thumbnail_it_holds_before_its_image() {
+    let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    let helpers = Helpers::new(
+        PathBuf::from(HEIF_PROGRAM),
+        1,
+        PLENTY,
+        Duration::from_secs(30),
+    );
+    let previews = |name: &str| {
+        let mut previews = Vec::new();
+        let image = helpers.decode_previewed(&fixture(name), PLENTY, &mut |size, small| {
+            previews.push((size, small));
+        });
+        (previews, image.unwrap())
+    };
+    let (previews_of_large, image) = previews("preview.heic");
+    assert_eq!((image.width, image.height), (2000, 1200));
+    let [(size, small)] = &previews_of_large[..] else {
+        panic!("{} previews", previews_of_large.len());
+    };
+    assert_eq!((*size, small.width, small.height), ((2000, 1200), 200, 120));
+    // red on top, blue at the bottom, as the image
+    let at = |y: usize| &small.rgba[y * 200 * 4..][..4];
+    assert!(at(0)[0] > 200 && at(0)[2] < 60 && at(119)[2] > 200 && at(119)[0] < 60);
+    // a small image decodes in no time, so its thumbnail does not come first
+    assert!(previews("gradient.heic").0.is_empty());
+}
+
+#[test]
 fn an_svg_with_text_takes_a_helper_with_the_fonts_in_place_of_one_without() {
     let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
     let helpers = Helpers::new(PathBuf::from(PROGRAM), 1, PLENTY, Duration::from_secs(10));

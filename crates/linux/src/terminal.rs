@@ -227,13 +227,12 @@ struct Input {
 }
 
 impl Input {
-    /// The keys in the rest and then `bytes`, a held key's repeats once; a sequence they end
-    /// inside waits as the rest.
+    /// The keys in the rest and then `bytes`; a sequence they end inside waits as the rest.
     fn take(&mut self, bytes: &[u8]) -> Vec<Option<Keystroke>> {
         let joined = [&self.rest[..], bytes].concat();
         let (keys, rest) = keys::keys(&joined);
         self.rest = rest.to_vec();
-        keys::collapsing_repeats(&keys)
+        keys
     }
 
     fn waiting(&self) -> bool {
@@ -856,7 +855,9 @@ impl Terminal {
         let (columns, rows) = (self.cells.columns, self.cells.image_rows(bar));
         let status = bar.then(|| {
             let (left, right) = viewer.status_text();
-            let left = viewer.error_text().map_or(left, str::to_owned);
+            // the text of / shows over an error's
+            let error = viewer.error_text().filter(|_| !viewer.finding());
+            let left = error.map_or(left, str::to_owned);
             text::status_line(&left, &right, columns)
         });
         let mut out = b"\x1b[?2026h".to_vec();
@@ -1297,8 +1298,15 @@ fn input(driver: &mut Driver<Terminal>, bytes: &[u8]) {
     let gone = terminal.images_gone(bytes);
     let keys = terminal.input.take(bytes);
     let waiting = terminal.input.waiting();
-    for key in keys {
-        pressed(driver, key);
+    for run in keys.chunk_by(|a, b| a == b) {
+        let typing = driver.typing();
+        for key in &run[..keys::counted(run.len(), typing)] {
+            pressed(driver, key.clone());
+            // the rest of a run that ended the text, as BackSpace does, is no more keys
+            if typing && !driver.typing() {
+                break;
+            }
+        }
     }
     if gone {
         driver.redraw();
