@@ -409,12 +409,13 @@ tables under [Keys](#keys):
 n = "j"        # n goes to the next image, as j does
 C-d = "C-j"    # Control-d pages down
 D = ""         # D does nothing
-"," = "g"       # quotes for a key that is no ASCII letter, digit, - or _
+"," = "g"      # quotes for a key that is no ASCII letter, digit, - or _
 ```
 
 The key on the right does what it does without the table, so two keys can trade places. On Linux
-the key on the left may be any other by its X11 name, as `F1`, `Tab` or `eacute`. Edit mode, the text after `/` and the key your key-handler gets stay as they are. Closing the window
-quits whatever `q` does.
+the key on the left may be any other by its X11 name, as `F1`, `Tab` or `eacute`. Edit mode, the
+text after `/` and the key your key-handler gets stay as they are. Closing the window quits
+whatever `q` does.
 
 ## Formats
 
