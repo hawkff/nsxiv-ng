@@ -43,13 +43,14 @@ opens an AppKit window and needs macOS 13 or later.
 - A thumbnail grid. It reads and writes the
   [freedesktop thumbnail cache](https://specifications.freedesktop.org/thumbnail-spec/latest/)
   that file managers share. With `-p` it reads the cache and writes nothing to it.
-- Animated GIF, APNG and WebP play, and you can step through their frames.
+- Animated GIF, APNG, WebP and JPEG XL play, and you can step through their frames.
 - The image reloads when its file changes on disk.
+- `/` finds a file by its name.
 - Marks for batch work. `-o` prints the marked files when the viewer quits.
 - Shell scripting through a key-handler, with nsxiv's protocol.
 - A slideshow.
-- Edit mode: arrows, shapes, text, stamps, censors and a spotlight, saved as a new PNG beside
-  the image or copied to the clipboard. On macOS it also reads text and barcodes for the
+- Edit mode: arrows, shapes, text, stamps, censors, a spotlight and a crop, saved as a new PNG
+  beside the image or copied to the clipboard. On macOS it also reads text and barcodes for the
   clipboard, censors faces and personal data, and removes backgrounds.
 - JPEG XL, HEIC, AVIF and SVG open, camera RAW files show their embedded JPEG preview, and
   Photoshop documents show their composite image.
@@ -150,7 +151,8 @@ To build nsxiv-ng yourself, see [Building](#building).
 
 ## Keys
 
-The keys are nsxiv's. There are no count prefixes.
+The keys are nsxiv's. There are no count prefixes. The config's [`[keys]`](#key-bindings) table
+changes them.
 
 | Key | Action |
 | --- | --- |
@@ -162,6 +164,7 @@ The keys are nsxiv's. There are no count prefixes.
 | `j` `k` | next and previous image; a beep past either end |
 | `]` `[` | 10 images forward and back |
 | `g` `G` | first and last image |
+| `/` | type part of a file's name, then `Return` for the next file that holds it, in any case; with nothing typed, the last text again; `Escape` closes it |
 | `BackSpace` | previous image |
 | `h` `l` `u` `d`, arrows | pan the image by a fifth of the view |
 | `H` `J` `K` `L` | pan to the left, bottom, top and right edge |
@@ -202,8 +205,8 @@ In thumbnail mode:
 | `Return`, `Space` | open the selected image |
 | `R` | make every thumbnail again |
 
-These keys of image mode work in the grid too: `q` `Q` `f` `b` `g` `G` `r` `D` `m` `M` `C-m`
-`C-u` `N` `P` `C-6` and `C-x`.
+These keys of image mode work in the grid too: `q` `Q` `f` `b` `g` `G` `/` `r` `D` `m` `M`
+`C-m` `C-u` `N` `P` `C-6` and `C-x`.
 
 With the mouse, a click in the left or right third of the image goes to the previous or next
 image, and a drag pans. The right button switches to the grid, and in the grid it marks the
@@ -238,6 +241,7 @@ and shows it next. `q` leaves without saving. The viewer never changes the image
 | `s` | emoji stamp; `<` `>` step through 21 emoji |
 | `c` | censor the dragged region; `C` cycles pixelate, blur and solid |
 | `h` | spotlight: the region stays bright and the rest dims |
+| `x` | crop: drag over the part to keep; the last crop counts |
 
 | Key | Action |
 | --- | --- |
@@ -363,8 +367,7 @@ the trash (`t`) and opens the folder (`r`). On Linux it uses
 nsxiv-ng reads `$XDG_CONFIG_HOME/nsxiv-ng/config.toml`, or `~/.config/nsxiv-ng/config.toml`
 where that variable is unset, on Linux and macOS alike. The file is optional, and so is each
 key in it. A key or value the viewer cannot take gets a warning that names its line, and that
-key keeps its default. The viewer ignores a file with a syntax error as a whole. Key bindings
-are compiled in.
+key keeps its default. The viewer ignores a file with a syntax error as a whole.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -396,6 +399,23 @@ are compiled in.
 Sizes and widths are logical units, which a scaled screen multiplies. On macOS, a color the file
 leaves unset follows the system's light or dark appearance.
 
+### Key bindings
+
+A `[keys]` table at the end of the file gives a key what another key does, by the names in the
+tables under [Keys](#keys):
+
+```toml
+[keys]
+n = "j"        # n goes to the next image, as j does
+C-d = "C-j"    # Control-d pages down
+D = ""         # D does nothing
+"," = "g"       # quotes for a key that is no ASCII letter, digit, - or _
+```
+
+The key on the right does what it does without the table, so two keys can trade places. On Linux
+the key on the left may be any other by its X11 name, as `F1`, `Tab` or `eacute`. Edit mode, the text after `/` and the key your key-handler gets stay as they are. Closing the window
+quits whatever `q` does.
+
 ## Formats
 
 The viewer tells a file's format by its content. TGA and SVG carry no signature and go by their
@@ -405,8 +425,7 @@ These decode in the viewer itself:
 
 - JPEG, PNG and APNG, GIF, WebP, TIFF, BMP, ICO, TGA, PBM, PGM, PPM, PNM, PAM, QOI, farbfeld,
   OpenEXR and Radiance HDR, through the [image](https://github.com/image-rs/image) crate
-- JPEG XL, through [jxl-rs](https://github.com/libjxl/jxl-rs); an animated one shows its first
-  frame
+- JPEG XL, through [jxl-rs](https://github.com/libjxl/jxl-rs)
 - JPEG 2000, through [hayro-jpeg2000](https://github.com/LaurenzV/hayro)
 - XPM and XBM, through [image-extras](https://github.com/image-rs/image-extras)
 - camera RAW by its embedded JPEG preview: CR2, CR3, NEF, NRW, ARW, SRF, SR2, DNG, PEF, SRW,
@@ -423,7 +442,8 @@ These decode in a sandboxed helper process:
 - on Linux, HEIC, HEIF and AVIF, through the system's
   [libheif](https://github.com/strukturag/libheif)
 
-The viewer applies EXIF orientation and converts images with an ICC profile to sRGB.
+A HEIC or AVIF photo of two megapixels or more that holds a thumbnail shows it until the photo
+decodes. The viewer applies EXIF orientation and converts images with an ICC profile to sRGB.
 
 ## The sandbox
 
