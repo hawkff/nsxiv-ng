@@ -24,6 +24,17 @@ pub struct Image<'a> {
     pub opaque: bool,
 }
 
+impl Image<'_> {
+    /// Level 0's width and height as `turn` shows them.
+    pub fn turned(&self, turn: Turn) -> (u32, u32) {
+        if turn.rotation % 180 == 90 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+}
+
 /// How the image is turned and flipped on screen: `rotation` degrees clockwise, a multiple
 /// of 90, then the flips of what the turn shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,11 +130,7 @@ pub fn clip_draws_as_whole(
         levels: &levels,
         ..*image
     };
-    let (iw, ih) = if turn.rotation % 180 == 90 {
-        (image.height, image.width)
-    } else {
-        (image.width, image.height)
-    };
+    let (iw, ih) = image.turned(turn);
     let axes = |region| axes_of((width, height), (iw, ih), &placed, region);
     let (x, y, dw, dh) = placed.region;
     let (left, top) = (x.max(clip.0), y.max(clip.1));
@@ -171,11 +178,7 @@ pub fn wholes_agree(
         levels: &levels,
         ..*image
     };
-    let (iw, ih) = if turn.rotation % 180 == 90 {
-        (image.height, image.width)
-    } else {
-        (image.width, image.height)
-    };
+    let (iw, ih) = image.turned(turn);
     let whole = |view| {
         let placed = placement((width, height), &image, view, turn, scale)?;
         axes_of((width, height), (iw, ih), &placed, placed.region)
@@ -247,11 +250,7 @@ pub fn placement(
     scale: f64,
 ) -> Option<Placement> {
     let (width, height) = (f64::from(width), f64::from(height));
-    let (iw, ih) = if turn.rotation % 180 == 90 {
-        (image.height, image.width)
-    } else {
-        (image.width, image.height)
-    };
+    let (iw, ih) = image.turned(turn);
     let (iw, ih) = (f64::from(iw), f64::from(ih));
     let r = view.image_rect();
     let z = view.zoom() * scale;
@@ -356,11 +355,7 @@ fn blit_with(
         levels: &levels,
         ..*image
     };
-    let (iw, ih) = if turn.rotation % 180 == 90 {
-        (image.height, image.width)
-    } else {
-        (image.width, image.height)
-    };
+    let (iw, ih) = image.turned(turn);
     let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
     let (Some(across), Some(down)) = (
         Axis::new(width, i64::from(iw), (x, dw), (origin.0, size.0)),
@@ -368,17 +363,15 @@ fn blit_with(
     ) else {
         return;
     };
+    let rows = (down.first as usize, down.count);
+    let (stride, left) = (canvas.width() as usize, across.first as usize);
     match scale::sample(&image, turn, &across, &down, antialias) {
-        Some(Source::Sampled(sampled)) => {
-            let rows = (down.first as usize, sampled.rows.len());
-            let columns = (across.first as usize, across.count);
-            compose_sampled(canvas, &sampled, columns, rows, colors, bands, spawn);
-        }
-        Some(Source::Reduced(reduced)) => {
-            let rows = (down.first as usize, down.count);
-            let left = across.first as usize;
-            compose_reduced(canvas, &reduced, left, rows, colors, bands, spawn);
-        }
+        Some(Source::Sampled(sampled)) => in_bands(canvas, rows, bands, spawn, |top, rows| {
+            compose_sampled(rows, top, stride, left, &sampled, colors);
+        }),
+        Some(Source::Reduced(reduced)) => in_bands(canvas, rows, bands, spawn, |top, rows| {
+            compose_band(rows, top, stride, left, &reduced, colors);
+        }),
         None => {}
     }
 }
@@ -404,35 +397,19 @@ fn compose(
     }
 }
 
-/// Composes the samples at hand into the canvas rows `first..first + count`, the columns
-/// `left..left + width` of each, in `bands` bands of rows, each on a thread of its own where
-/// `spawn` asks for one and the system gives it, else on this one.
-fn compose_sampled(
+/// Draws the canvas rows `first..first + count` in `bands` bands of rows through `draw_rows`,
+/// which gets the first row's place among them and the rows, each band on a thread of its own
+/// where `spawn` asks for one and the system gives it, else on this one.
+fn in_bands(
     canvas: &mut Canvas,
-    sampled: &Sampled,
-    (left, width): (usize, usize),
     (first, count): (usize, usize),
-    colors: Option<&Colors>,
     bands: usize,
     spawn: bool,
+    draw_rows: impl Fn(usize, &mut [u32]) + Sync,
 ) {
     let stride = canvas.width() as usize;
     let per_band = count.div_ceil(bands.max(1)).max(1);
     let pixels = &mut canvas.pixels_mut()[first * stride..(first + count) * stride];
-    let compose_rows = |top: usize, rows: &mut [u32]| {
-        let shown = &sampled.rows[top..top + rows.len() / stride];
-        for (line, &source_row) in rows.chunks_exact_mut(stride).zip(shown) {
-            let line = &mut line[left..left + width];
-            compose(line, &sampled.columns, colors, |source_column| {
-                let at = if sampled.swapped {
-                    source_column * sampled.width + source_row
-                } else {
-                    source_row * sampled.width + source_column
-                };
-                sampled.rgba[at * 4..at * 4 + 4].try_into().unwrap()
-            });
-        }
-    };
     // each band's rows, from the first drawn, and its canvas rows, taken by the thread drawing it
     let bands: Vec<Mutex<Option<Band>>> = pixels
         .chunks_mut(per_band * stride)
@@ -441,61 +418,13 @@ fn compose_sampled(
         .collect();
     let draw = |band: &Mutex<Option<Band>>| {
         if let Some((top, rows)) = band.lock().unwrap().take() {
-            compose_rows(top, rows);
+            draw_rows(top, rows);
         }
     };
     std::thread::scope(|scope| {
         let Some((last, others)) = bands.split_last() else {
             return;
         };
-        for band in others {
-            let spawned = spawn
-                && std::thread::Builder::new()
-                    .spawn_scoped(scope, move || draw(band))
-                    .is_ok();
-            // a thread the system refused leaves its band to this one
-            if !spawned {
-                draw(band);
-            }
-        }
-        draw(last);
-    });
-}
-
-/// How many sample columns of a quarter-turned crop a band reduces at once: a strip of them
-/// for every sample row, which is all a band keeps of the crop.
-const STRIP: usize = 64;
-
-/// Draws a crop reduced as it composes into the canvas rows `first..first + count`, from
-/// column `left`, in `bands` bands of rows, each with its own canvas rows and no more of the
-/// crop than a row of samples, or a strip of them where a quarter turn runs its rows down
-/// the canvas. A band goes on a thread of its own where `spawn` asks for one and the system
-/// gives it, else on this one.
-fn compose_reduced(
-    canvas: &mut Canvas,
-    reduced: &Reduced,
-    left: usize,
-    (first, count): (usize, usize),
-    colors: Option<&Colors>,
-    bands: usize,
-    spawn: bool,
-) {
-    let stride = canvas.width() as usize;
-    let per_band = count.div_ceil(bands.max(1)).max(1);
-    let pixels = &mut canvas.pixels_mut()[first * stride..(first + count) * stride];
-    // each band's rows, from the first drawn, and its canvas rows, taken by the thread drawing it
-    let bands: Vec<Mutex<Option<Band>>> = pixels
-        .chunks_mut(per_band * stride)
-        .enumerate()
-        .map(|(i, rows)| Mutex::new(Some((i * per_band, rows))))
-        .collect();
-    let draw = |band: &Mutex<Option<Band>>| {
-        if let Some((top, rows)) = band.lock().unwrap().take() {
-            compose_band(rows, top, stride, left, reduced, colors);
-        }
-    };
-    std::thread::scope(|scope| {
-        let (last, others) = bands.split_last().expect("one band at least");
         for band in others {
             // shortcut: a thread for each band of each frame, some tens of microseconds each,
             // little beside the reduce of a large image; a pool kept with the viewer would
@@ -512,6 +441,34 @@ fn compose_reduced(
         draw(last);
     });
 }
+
+/// Composes the samples at hand into `rows`, the drawn rows from `top` on, `stride` pixels a
+/// row, in the columns from `left`.
+fn compose_sampled(
+    rows: &mut [u32],
+    top: usize,
+    stride: usize,
+    left: usize,
+    sampled: &Sampled,
+    colors: Option<&Colors>,
+) {
+    let shown = &sampled.rows[top..top + rows.len() / stride];
+    for (line, &source_row) in rows.chunks_exact_mut(stride).zip(shown) {
+        let line = &mut line[left..left + sampled.columns.len()];
+        compose(line, &sampled.columns, colors, |source_column| {
+            let at = if sampled.swapped {
+                source_column * sampled.width + source_row
+            } else {
+                source_row * sampled.width + source_column
+            };
+            sampled.rgba[at * 4..at * 4 + 4].try_into().unwrap()
+        });
+    }
+}
+
+/// How many sample columns of a quarter-turned crop a band reduces at once: a strip of them
+/// for every sample row, which is all a band keeps of the crop.
+const STRIP: usize = 64;
 
 /// A band of canvas rows: the first one's place among the rows drawn, and the rows.
 type Band<'a> = (usize, &'a mut [u32]);
@@ -620,15 +577,23 @@ fn checkerboard(
         at.0.max(cx).max(0)..(at.0 + size.0).min(cx + cw).min(width),
         at.1.max(cy).max(0)..(at.1 + size.1).min(cy + ch).min(height),
     );
+    if columns.is_empty() {
+        return;
+    }
     let pixels = canvas.pixels_mut();
     for row in rows {
-        for column in columns.clone() {
-            let white = ((column - at.0) / cell + (row - at.1) / cell) % 2 == 0;
-            pixels[(row * width + column) as usize] = if white {
+        let line = &mut pixels[(row * width) as usize..][..width as usize];
+        let mut column = columns.start;
+        while column < columns.end {
+            // to the square's end, or the rectangle's
+            let square = (column - at.0) / cell;
+            let end = (at.0 + (square + 1) * cell).min(columns.end);
+            line[column as usize..end as usize].fill(if (square + (row - at.1) / cell) % 2 == 0 {
                 canvas::rgb(255, 255, 255)
             } else {
                 canvas::rgb(0xbf, 0xbf, 0xbf)
-            };
+            });
+            column = end;
         }
     }
 }
@@ -653,11 +618,7 @@ mod tests {
             levels: &levels,
             ..*image
         };
-        let (iw, ih) = if turn.rotation % 180 == 90 {
-            (image.height, image.width)
-        } else {
-            (image.width, image.height)
-        };
+        let (iw, ih) = image.turned(turn);
         let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
         let across = Axis::new(width, i64::from(iw), (x, dw), (origin.0, size.0)).unwrap();
         let down = Axis::new(height, i64::from(ih), (y, dh), (origin.1, size.1)).unwrap();

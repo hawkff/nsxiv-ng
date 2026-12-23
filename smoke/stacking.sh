@@ -27,33 +27,10 @@ right=$((outputs * 1280))
 pics=$(mktemp -d)
 compositor=
 pid=
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
-# waits $2 seconds at most for process $1 to end; its exit status goes in $status
-ended() {
-    for _ in $(seq $(($2 * 10))); do
-        if ! running "$1"; then
-            status=0
-            wait "$1" || status=$?
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
+. "$(dirname "$0")/lib/run.sh"
 # this run's own processes, the viewer then the compositor, and its folder go on every way
 # out: TERM, then KILL after a grace
-stop() {
-    for process in $pid $compositor; do
-        kill -TERM "$process" 2>/dev/null || true
-        ended "$process" 4 || { kill -KILL "$process" 2>/dev/null; wait "$process" 2>/dev/null; } || true
-    done
-    rm -rf "$pics"
-}
-trap stop EXIT
+trap 'finish $pid $compositor; rm -rf "$pics"' EXIT
 trap 'exit 1' HUP INT TERM
 fail() {
     echo "$mode: $1" >&2
@@ -67,10 +44,7 @@ magick \( -size 600x350 xc:magenta xc:yellow +append \) \
     \( -size 600x350 xc:cyan xc:blue +append \) -append "$images/2-large.png"
 
 export XDG_RUNTIME_DIR="$pics/runtime" XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache"
-# the status bar shown from the start, which the checks here read, as the config's show_bar
-# asks; the viewer starts it hidden otherwise
-mkdir -p "$XDG_CONFIG_HOME/nsxiv-ng"
-echo 'show_bar = true' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+show_bar
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=$outputs
@@ -129,11 +103,7 @@ done
 export WAYLAND_DISPLAY
 # river's socket comes before its init command has added the rules
 if [ "$compositor_name" = river ]; then
-    for _ in $(seq 50); do
-        [ -e "$pics/ruled" ] && break
-        sleep 0.1
-    done
-    [ -e "$pics/ruled" ] || fail "river did not add the rules"
+    within 50 [ -e "$pics/ruled" ] || fail "river did not add the rules"
 fi
 
 "$bin" -S 4 "$images" &

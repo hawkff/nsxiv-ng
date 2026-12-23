@@ -11,7 +11,7 @@ use crate::Size;
 use crate::config::{APP_NAME, SLIDESHOW_DELAY};
 use crate::viewport::ScaleMode;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     pub no_bar: bool,
     pub fullscreen: bool,
@@ -21,7 +21,7 @@ pub struct Options {
     pub output_marked: bool,
     pub quiet: bool,
     pub private_mode: bool,
-    /// The file number to start at, counting from 1.
+    /// The file number to start at, counting from 1; 0, the default, is the first too.
     pub start_at: usize,
     /// Seconds between slideshow images.
     pub slideshow: Option<f64>,
@@ -32,27 +32,6 @@ pub struct Options {
     /// A fixed window size instead of one that fits each image.
     pub geometry: Option<Size>,
     pub paths: Vec<PathBuf>,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Options {
-            no_bar: false,
-            fullscreen: false,
-            thumbnail_mode: false,
-            recursive: false,
-            read_stdin: false,
-            output_marked: false,
-            quiet: false,
-            private_mode: false,
-            start_at: 1,
-            slideshow: None,
-            zoom: None,
-            scale_mode: None,
-            geometry: None,
-            paths: Vec::new(),
-        }
-    }
 }
 
 /// What the command line asks for.

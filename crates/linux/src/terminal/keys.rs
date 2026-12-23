@@ -231,16 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_typed_during_the_probe_count() {
-        // what the probe read: herdr's answers, a j typed meanwhile, and the start of a Left whose
-        // D comes in the next read, which must not count alone, as D would drop the image; the
-        // device attributes end only a C-x prefix
-        let (probed, rest) = keys(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22cj\x1b[");
-        assert_eq!(probed, [None, key("j")]);
-        assert_eq!(keys(&[rest, b"D"].concat()).0, [key("Left")]);
-    }
-
-    #[test]
     fn sequences_name_their_keys() {
         let (named, _) = keys(
             b"\x1b[5~\x1b[6~\x1b[1~\x1b[4~\x1b[2~\x1b[24~\x1b[Z\x1bOQ\

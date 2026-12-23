@@ -5,21 +5,22 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use fontdb::{Database, Family, ID, Query, Source, Style};
+use fontdb::{Database, Family, ID, Query, Source};
 use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
 use skrifa::bitmap::{BitmapData, BitmapStrikes};
 use skrifa::font::glyph::bitmap::{Origin, Pixels};
 use skrifa::instance::Size;
-use skrifa::{DrawMemory, GlyphId, MetadataProvider, PathSink, ScalerFont, Tag};
+use skrifa::{GlyphId, MetadataProvider, ScalerFont, Tag};
 use tiny_skia::{
-    Color, FillRule, FilterQuality, IntSize, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint,
-    Shader, Transform,
+    Color, FillRule, FilterQuality, IntSize, Paint, Pixmap, PixmapMut, PixmapPaint, Shader,
+    Transform,
 };
 use unicode_bidi::BidiInfo;
 use unicode_script::{Script, UnicodeScript};
 
 use super::MapFont;
-use super::fonts::{Fonts, last_resort};
+use super::fonts::{Fonts, candidates, last_resort};
+use super::raster::outline;
 use super::shape::{Piece, harfrust_script, is_neutral};
 
 /// A face, its weight on a `wght` axis, and its optical size on an `opsz` axis; 0 where the
@@ -169,7 +170,7 @@ impl Fonts {
                 continue;
             }
             let instance = self.sans_instance(shaped.key);
-            if let Some(path) = outline(&instance.outlines, shaped.glyph) {
+            if let Some(path) = outline(&instance.outlines, shaped.glyph, 1.0) {
                 let placed = transform.pre_translate(x, y).pre_scale(s, -s);
                 target.fill_path(&path, &paint, FillRule::Winding, placed, None);
             }
@@ -339,18 +340,8 @@ impl Fonts {
     // shortcut: a character no installed face draws costs a pass over every face, on the thread
     // that draws, as the bar's search does; index the faces' character maps once if it shows
     fn sans_search(&mut self, c: char, kind: Kind) -> Option<usize> {
-        let mut candidates: Vec<_> = (self.database.faces())
-            .filter(|info| !self.sans.faces.iter().any(|face| face.id == info.id))
-            .map(|info| {
-                (
-                    info.style != Style::Normal,
-                    info.weight.0.abs_diff(400),
-                    info.id,
-                )
-            })
-            .collect();
-        candidates.sort_by_key(|&(slanted, weight, _)| (slanted, weight));
-        let (.., id) = candidates.into_iter().find(|&(.., id)| {
+        let loaded = |id| self.sans.faces.iter().any(|face| face.id == id);
+        let id = candidates(&self.database, loaded).into_iter().find(|&id| {
             let found = |data: &[u8], index| {
                 skrifa::FontRef::from_index(data, index).is_ok_and(|font| {
                     let Some(glyph) = font.charmap().map(c) else {
@@ -447,7 +438,7 @@ impl Fonts {
 
 /// The face of `family` nearest `weight`: a family named exactly, else without regard to case,
 /// or a generic one.
-fn find(database: &Database, family: &str, weight: u16) -> Option<ID> {
+pub(super) fn find(database: &Database, family: &str, weight: u16) -> Option<ID> {
     let query = |family: Family| {
         database.query(&Query {
             families: &[family],
@@ -479,38 +470,6 @@ fn draws(font: &skrifa::Font, c: char, kind: Kind) -> bool {
         Kind::Outline => font.outline_glyphs().get(glyph).is_some(),
         Kind::ColorBitmap => (font.bitmap_strikes().select_bitmap(glyph, None))
             .is_some_and(|bitmap| !matches!(bitmap.pixels(), Pixels::Mask(_))),
-    }
-}
-
-fn outline(scaler: &ScalerFont, glyph: u32) -> Option<tiny_skia::Path> {
-    let outline = scaler.outline(GlyphId::new(glyph))?;
-    let mut pen = Pen(PathBuilder::new());
-    outline.draw(DrawMemory::Scratch, &mut pen).ok()?;
-    pen.0.finish()
-}
-
-/// Collects an outline in font units, y upward, as the font gives it.
-struct Pen(PathBuilder);
-
-impl PathSink for Pen {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.0.move_to(x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.0.line_to(x, y);
-    }
-
-    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        self.0.quad_to(cx0, cy0, x, y);
-    }
-
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.0.cubic_to(cx0, cy0, cx1, cy1, x, y);
-    }
-
-    fn close(&mut self) {
-        self.0.close();
     }
 }
 

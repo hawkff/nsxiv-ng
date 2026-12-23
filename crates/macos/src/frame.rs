@@ -20,26 +20,37 @@ use objc2_io_surface::{
 /// tagged sRGB, which owns the pixels from now on: a layer may read its image again at any
 /// time, so the pixels must stay as they are while it lives, and go with it.
 pub(crate) fn image(pixels: Vec<u32>, width: usize) -> Option<CFRetained<CGImage>> {
-    if width == 0 || pixels.is_empty() || !pixels.len().is_multiple_of(width) {
+    let height = pixels.len().checked_div(width)?;
+    // premultiplied 0xAARRGGBB in the machine's byte order, which is little endian
+    let order = CGImageByteOrderInfo::Order32Little.0;
+    let format = CGBitmapInfo(CGImageAlphaInfo::PremultipliedFirst.0 | order);
+    owning(pixels, (width, height), format)
+}
+
+/// An image of `pixels`, four bytes each in `format`, rows without padding, tagged sRGB, which
+/// owns them; None where they are not `width` x `height`, or none at all.
+pub(crate) fn owning<T: Copy + Send>(
+    pixels: Vec<T>,
+    (width, height): (usize, usize),
+    format: CGBitmapInfo,
+) -> Option<CFRetained<CGImage>> {
+    let bytes = size_of_val(pixels.as_slice());
+    // a size whose bytes overflow is no image's
+    if width.checked_mul(height)?.checked_mul(4)? != bytes || bytes == 0 {
         return None;
     }
-    let height = pixels.len() / width;
-    let bytes = pixels.len() * 4;
     let pixels = Box::new(pixels);
     let data = pixels.as_ptr().cast::<c_void>();
     let info = Box::into_raw(pixels).cast::<c_void>();
     // SAFETY: `data` is `bytes` long and lives in the box behind `info` until `release`
     // frees it, which the provider calls once when it goes
-    let provider = unsafe { CGDataProvider::with_data(info, data, bytes, Some(release)) };
+    let provider = unsafe { CGDataProvider::with_data(info, data, bytes, Some(release::<T>)) };
     let Some(provider) = provider else {
         // SAFETY: no provider took the box, so it is still this function's to free
-        unsafe { drop(Box::from_raw(info.cast::<Vec<u32>>())) };
+        unsafe { drop(Box::from_raw(info.cast::<Vec<T>>())) };
         return None;
     };
     let space = srgb()?;
-    // premultiplied 0xAARRGGBB in the machine's byte order, which is little endian
-    let order = CGImageByteOrderInfo::Order32Little.0;
-    let format = CGBitmapInfo(CGImageAlphaInfo::PremultipliedFirst.0 | order);
     // SAFETY: the provider holds width x height pixels of 32 bits, rows without padding, and
     // the decode array may be null
     unsafe {
@@ -65,9 +76,9 @@ fn srgb() -> Option<CFRetained<CGColorSpace>> {
 }
 
 // Frees the pixels an image owned, once its provider goes.
-unsafe extern "C-unwind" fn release(info: *mut c_void, _: NonNull<c_void>, _: usize) {
-    // SAFETY: `info` is the box `image` gave the provider, which calls this once
-    unsafe { drop(Box::from_raw(info.cast::<Vec<u32>>())) };
+unsafe extern "C-unwind" fn release<T>(info: *mut c_void, _: NonNull<c_void>, _: usize) {
+    // SAFETY: `info` is the box `owning` gave the provider, which calls this once
+    unsafe { drop(Box::from_raw(info.cast::<Vec<T>>())) };
 }
 
 /// How many surfaces frames take turns in at most: a stream of frames at 3024 × 1964 pixels
@@ -228,8 +239,9 @@ thread_local! {
 /// Draws into `surface`'s pixels through `draw`, as a canvas holds them, locked for it, and
 /// says whether it did: not where it holds no canvas's pixels or cannot be locked, or while
 /// this thread draws or copies a surface's pixels already, which leaves it as it was. Where
-/// its rows are padded, `draw` gets them packed, written back after.
-pub(crate) fn draw_into(surface: &IOSurfaceRef, draw: impl FnOnce(&mut [u32])) -> bool {
+/// its rows are padded, `draw` gets them packed, written back after. Without `kept`, `draw`
+/// must write every pixel, as those it gets may be any frame's.
+pub(crate) fn draw_into(surface: &IOSurfaceRef, kept: bool, draw: impl FnOnce(&mut [u32])) -> bool {
     let Some(stride) = stride(surface) else {
         return false;
     };
@@ -250,9 +262,12 @@ pub(crate) fn draw_into(surface: &IOSurfaceRef, draw: impl FnOnce(&mut [u32])) -
         if stride == width {
             draw(memory);
         } else {
-            packed.clear();
-            for row in memory.chunks_exact(stride) {
-                packed.extend_from_slice(&row[..width]);
+            packed.resize(width * height, 0);
+            if kept {
+                let rows = packed.chunks_exact_mut(width);
+                for (row, line) in rows.zip(memory.chunks_exact(stride)) {
+                    row.copy_from_slice(&line[..width]);
+                }
             }
             draw(packed.as_mut_slice());
             for (row, drawn) in memory
@@ -375,10 +390,12 @@ mod tests {
         assert_eq!(surfaces.free(size), Some(third));
         // a surface holds the canvas's words as drawn, and a copy carries them over
         let words: Vec<u32> = (0..64 * 48).collect();
-        assert!(draw_into(surfaces.get(third), |pixels| pixels.copy_from_slice(&words)));
+        assert!(draw_into(surfaces.get(third), true, |pixels| pixels
+            .copy_from_slice(&words)));
         assert!(copy(surfaces.get(third), surfaces.get(first)));
         let mut read = Vec::new();
-        assert!(draw_into(surfaces.get(first), |pixels| read.extend_from_slice(pixels)));
+        assert!(draw_into(surfaces.get(first), true, |pixels| read
+            .extend_from_slice(pixels)));
         assert_eq!(read, words);
         // a new size lets them all go
         assert_eq!(surfaces.free((32, 32)), Some(0));
@@ -388,7 +405,7 @@ mod tests {
     // The pixels of `surface` as a canvas holds them.
     fn contents(surface: &IOSurfaceRef) -> Vec<u32> {
         let mut read = Vec::new();
-        assert!(draw_into(surface, |pixels| read.extend_from_slice(pixels)));
+        assert!(draw_into(surface, true, |pixels| read.extend_from_slice(pixels)));
         read
     }
 
@@ -399,11 +416,11 @@ mod tests {
         assert_ne!(padded.bytes_per_row(), 16 * 4);
         assert_eq!(tight.bytes_per_row(), 16 * 4);
         let words: Vec<u32> = (0..16 * 8).collect();
-        assert!(draw_into(&padded, |pixels| pixels.copy_from_slice(&words)));
+        assert!(draw_into(&padded, false, |pixels| pixels.copy_from_slice(&words)));
         assert_eq!(contents(&padded), words);
         assert!(copy(&padded, &tight), "from padded rows");
         assert_eq!(contents(&tight), words);
-        assert!(draw_into(&tight, |pixels| pixels.fill(7)));
+        assert!(draw_into(&tight, true, |pixels| pixels.fill(7)));
         assert!(copy(&tight, &padded), "into padded rows");
         assert_eq!(contents(&padded), [7; 16 * 8]);
         // a 615-point window at 2x has rows of 4920 bytes, which a frame's surface aligns as
@@ -414,7 +431,8 @@ mod tests {
         let row = IOSurfaceRef::align_property(unsafe { kIOSurfaceBytesPerRow }, 1230 * 4);
         assert_eq!(surfaces.get(first).bytes_per_row(), row);
         let words: Vec<u32> = (0..1230 * 3).collect();
-        assert!(draw_into(surfaces.get(first), |pixels| pixels.copy_from_slice(&words)));
+        assert!(draw_into(surfaces.get(first), false, |pixels| pixels
+            .copy_from_slice(&words)));
         assert_eq!(contents(surfaces.get(first)), words);
     }
 
@@ -422,20 +440,20 @@ mod tests {
     fn pixels_are_lent_one_surface_at_a_time() {
         let (one, other) = (bgra(16, 8, 64).unwrap(), bgra(16, 8, 64).unwrap());
         // a callback that reaches for pixels again, of the same surface or another, gets none
-        assert!(draw_into(&one, |_| {
-            assert!(!draw_into(&one, |_| {}));
+        assert!(draw_into(&one, true, |_| {
+            assert!(!draw_into(&one, true, |_| {}));
             assert!(!copy(&other, &one));
         }));
         // and once it is done, they are lent again
-        assert!(draw_into(&one, |_| {}));
+        assert!(draw_into(&one, true, |_| {}));
     }
 
     #[test]
     fn a_copy_onto_itself_or_another_size_says_so_and_leaves_it_as_it_was() {
         let (one, other) = (bgra(16, 8, 64).unwrap(), bgra(16, 8, 64).unwrap());
         let words: Vec<u32> = (0..16 * 8).collect();
-        assert!(draw_into(&one, |pixels| pixels.copy_from_slice(&words)));
-        assert!(draw_into(&other, |pixels| pixels.fill(7)));
+        assert!(draw_into(&one, true, |pixels| pixels.copy_from_slice(&words)));
+        assert!(draw_into(&other, true, |pixels| pixels.fill(7)));
         assert!(!copy(&one, &one), "onto itself");
         assert_eq!(contents(&one), words);
         assert!(!copy(&bgra(8, 8, 32).unwrap(), &other), "another size");

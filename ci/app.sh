@@ -23,7 +23,9 @@ fail() {
 	exit 1
 }
 
-NSXIV_NG_UNIVERSAL=1 dist/macos/app.sh "$work" >/dev/null
+# from another folder, as a relative DIR is the caller's
+script=$PWD/dist/macos/app.sh
+(cd "$work" && NSXIV_NG_UNIVERSAL=1 "$script" .) >/dev/null
 plist=$app/Contents/Info.plist
 plutil -lint "$plist"
 codesign --verify --strict --verbose=2 "$app"

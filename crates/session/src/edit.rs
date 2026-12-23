@@ -15,11 +15,11 @@ use nsxiv_ng_core::{Point, Size};
 use nsxiv_ng_edit::{
     Edit, EditError, Recognition, Recognizer, Response, Rgb, RgbaImage, recognize, save_path,
 };
-use nsxiv_ng_render::image_view;
 use nsxiv_ng_render::text::MapFont;
-use nsxiv_ng_render::{Canvas, bar};
+use nsxiv_ng_render::{Canvas, image_view};
 
 use crate::line::{Line, Typed};
+use crate::pointer::DOUBLE_CLICK;
 use crate::{Answer, Request, Session, one_redraw};
 
 /// What a frontend on which edit mode cannot start says when its key is pressed.
@@ -28,10 +28,6 @@ pub(crate) const NO_EDIT_MODE: &str = "this frontend has no edit mode yet";
 /// How many names [`save_path`] gives a save, where another file takes each before it is
 /// created.
 const SAVE_TRIES: usize = 16;
-
-/// The longest wait between the two presses of a double click, in milliseconds, as the
-/// pointer's own.
-const DOUBLE_CLICK: u32 = 400;
 
 /// How far apart, in logical units, the two presses of a double click may be.
 const DOUBLE_CLICK_SLOP: f64 = 4.0;
@@ -387,7 +383,7 @@ impl Session {
     }
 
     // The fonts have loaded, whether or not one serves, so text can be drawn as it will be.
-    fn fonts_in(&mut self) -> bool {
+    pub(crate) fn fonts_in(&mut self) -> bool {
         #[cfg(test)]
         if self.hold_fonts {
             return false;
@@ -623,7 +619,6 @@ impl Session {
             return false;
         };
         let width = canvas.width();
-        canvas.pixels_mut().fill(self.background);
         let main = canvas.height() - rows;
         let [_, r, g, b] = self.grid_colors.selection.to_be_bytes();
         {
@@ -639,35 +634,7 @@ impl Session {
                 }
             }
         }
-        if rows > 0 {
-            let (left, right) = editing.edit.status();
-            bar::status(
-                canvas,
-                &mut self.text,
-                [0, main as i32, width as i32, rows as i32],
-                scale,
-                (&left, &right),
-                (self.bar_background, self.foreground),
-            );
-        }
-        true
-    }
-
-    /// The edit's status in the bar alone, as [`Session::draw_bar`] draws the viewer's.
-    pub(crate) fn draw_edit_bar(&mut self, canvas: &mut Canvas, scale: f64) -> bool {
-        let Some(editing) = &self.editing else {
-            return false;
-        };
-        let (width, height) = (canvas.width() as i32, canvas.height() as i32);
-        let (left, right) = editing.edit.status();
-        bar::status(
-            canvas,
-            &mut self.text,
-            [0, 0, width, height],
-            scale,
-            (&left, &right),
-            (self.bar_background, self.foreground),
-        );
+        self.draw_status(canvas, scale, main, rows);
         true
     }
 }
@@ -738,6 +705,7 @@ mod tests {
             1.0,
         );
         session.start();
+        session.text.load();
         while session.viewer().image().is_none() || session.text.loading() {
             wakes.recv_timeout(Duration::from_secs(60)).unwrap();
             session.answers();
@@ -823,6 +791,24 @@ mod tests {
             "{requests:?}"
         );
         assert!(!session.editing() && dir.join("photo-edit.png").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_begun_before_the_fonts_are_in_makes_room_for_its_line_once_they_are() {
+        let (mut session, dir) = edit_of("early", "photo.jpg");
+        let frame = |session: &mut Session| {
+            let mut pixels = vec![0; 256 * 192];
+            session.draw_edit(&mut Canvas::new(&mut pixels, 256, 192).unwrap(), 1.0);
+            pixels
+        };
+        let expected = frame(&mut session);
+        // as it began while the line had no height yet
+        session.bar_height = None;
+        session.resize(session.window, 1.0);
+        assert!(frame(&mut session) != expected);
+        session.answers();
+        assert!(frame(&mut session) == expected);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

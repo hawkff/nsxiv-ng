@@ -30,17 +30,8 @@ compositor=
 holder=
 viewer=
 stalled=
-# process $1 ends within 5 seconds of a TERM, else is killed, and is waited for
-stop() {
-    kill "$1" 2>/dev/null || return 0
-    for _ in $(seq 50); do
-        kill -0 "$1" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill -9 "$1" 2>/dev/null || true
-    wait "$1" 2>/dev/null || true
-}
-trap 'exec 3>&-; for p in $stalled $viewer $holder $compositor; do stop "$p"; done; rm -rf "$pics"' EXIT
+. "$(dirname "$0")/lib/run.sh"
+trap 'exec 3>&-; finish $stalled $viewer $holder $compositor; rm -rf "$pics"' EXIT
 trap 'exit 1' HUP INT TERM
 fail() {
     echo "wayland-edit: $1" >&2
@@ -232,12 +223,8 @@ $(timeout 2 wl-paste -l 2>&1 | paste -sd ' ')"
 }
 # the viewer ends within 10 seconds, with status 0
 quits() {
-    for _ in $(seq 100); do
-        kill -0 "$viewer" 2>/dev/null || break
-        sleep 0.1
-    done
-    ! kill -0 "$viewer" 2>/dev/null || fail "the viewer did not quit"
-    wait "$viewer" || fail "the viewer ended with status $?"
+    ended "$viewer" 10 || fail "the viewer did not quit"
+    [ "$status" -eq 0 ] || fail "the viewer ended with status $status"
     viewer=
 }
 
@@ -302,11 +289,7 @@ echo "wayland-edit: the copy is a PNG of $size with the rectangle, the words in 
     "the letters past ASCII in $letters, the held é $held wide"
 # w saves the edit beside the image, and shows it next
 key w
-for _ in $(seq 50); do
-    [ -s "$pics/plain-edit.png" ] && break
-    sleep 0.1
-done
-[ -s "$pics/plain-edit.png" ] || fail "w saved no plain-edit.png"
+within 50 [ -s "$pics/plain-edit.png" ] || fail "w saved no plain-edit.png"
 off=$(differ "$pics/plain-edit.png" "$pics/undone.png")
 [ "$off" = 0 ] || fail "the saved edit differs from the copy in $off pixels"
 echo "wayland-edit: w saved plain-edit.png, its pixels the copy's"

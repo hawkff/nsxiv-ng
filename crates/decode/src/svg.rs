@@ -5,7 +5,7 @@
 //! ([`crate::needs_helper`]), whose crashes and timeouts end only the helper.
 
 use std::io::Read;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use image::error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind};
 use image::{ColorType, ImageDecoder, ImageError, ImageFormat, ImageResult};
@@ -62,12 +62,14 @@ impl SvgDecoder {
         {
             return Err(svg_error("nested too deeply"));
         }
-        let options = usvg::Options {
-            fontdb: fonts(),
-            image_href_resolver: usvg::ImageHrefResolver {
+        let resolvers = usvg::Resolvers {
+            // the system's fonts unless set_fonts came first, looked for once, by the first
+            // SVG with text
+            font: FONTS.get_or_init(usvg::FontdbResolver::system),
+            image_href: usvg::ImageHrefResolver {
                 // Raster images embedded as data draw, picked by content; an SVG embedded in
                 // an SVG does not, as usvg would parse it past the checks on this one.
-                resolve_data: Box::new(|_, data, _| match image::guess_format(&data) {
+                resolve_data: Box::new(|_, data, _, _| match image::guess_format(&data) {
                     Ok(ImageFormat::Jpeg) => Some(usvg::ImageKind::JPEG(data)),
                     Ok(ImageFormat::Png) => Some(usvg::ImageKind::PNG(data)),
                     Ok(ImageFormat::Gif) => Some(usvg::ImageKind::GIF(data)),
@@ -76,11 +78,11 @@ impl SvgDecoder {
                 }),
                 // No file an SVG names gets read, as a FIFO would block the worker and
                 // /dev/zero would never end.
-                resolve_string: Box::new(|_, _| None),
+                resolve_string: Box::new(|_, _, _| None),
             },
-            ..usvg::Options::default()
         };
-        let tree = usvg::Tree::from_xmltree(&document, &options).map_err(svg_error)?;
+        let tree = usvg::Tree::from_xmltree(&document, &usvg::Options::default(), &resolvers)
+            .map_err(svg_error)?;
         let size = tree.size().to_int_size();
         Ok(SvgDecoder {
             width: size.width(),
@@ -97,20 +99,10 @@ fn svg_error(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ImageErr
     ))
 }
 
-static FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
+static FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
 
 pub(crate) fn set_fonts(fonts: fontdb::Database) -> bool {
-    FONTS.set(Arc::new(fonts)).is_ok()
-}
-
-// The system's fonts, for text in SVG files, loaded once unless set_fonts came first. The
-// first SVG pays for the scan, on the worker that decodes it.
-fn fonts() -> Arc<fontdb::Database> {
-    Arc::clone(FONTS.get_or_init(|| {
-        let mut fonts = fontdb::Database::new();
-        fonts.load_system_fonts();
-        Arc::new(fonts)
-    }))
+    FONTS.set(usvg::FontdbResolver::new(move || fonts)).is_ok()
 }
 
 impl ImageDecoder for SvgDecoder {
@@ -128,14 +120,7 @@ impl ImageDecoder for SvgDecoder {
         })?;
         resvg::render(&self.tree, Transform::default(), &mut pixmap);
         // tiny-skia draws premultiplied alpha, and the pixels go out straight
-        for pixel in buf.as_chunks_mut::<4>().0 {
-            let alpha = u16::from(pixel[3]);
-            if alpha != 0 && alpha != 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                }
-            }
-        }
+        crate::unpremultiply(buf);
         Ok(())
     }
 

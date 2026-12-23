@@ -1,9 +1,6 @@
 //! What Vision recognizes in an edit's image: text with its words' boxes, barcodes' payloads,
 //! faces, and the foreground's coverage.
 
-use std::ffi::c_void;
-use std::ptr::NonNull;
-
 use nsxiv_ng_core::Rect;
 use nsxiv_ng_edit::{RgbaImage, Word};
 use nsxiv_ng_session::Recognizer;
@@ -11,10 +8,7 @@ use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyClass;
 use objc2_core_foundation::{CFRetained, CGRect};
-use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
-    kCGColorSpaceSRGB,
-};
+use objc2_core_graphics::{CGBitmapInfo, CGImage, CGImageAlphaInfo};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
@@ -157,48 +151,9 @@ fn perform(image: &RgbaImage, request: &VNRequest) -> Option<Retained<VNImageReq
 /// An image of `image`'s straight RGBA in sRGB, over a copy of its pixels that the image owns,
 /// as Vision may keep an image past the request.
 fn cg_image(image: &RgbaImage) -> Option<CFRetained<CGImage>> {
-    let (width, height) = (image.width as usize, image.height as usize);
-    // a size whose bytes overflow is no image's
-    let length = (width.checked_mul(height)).and_then(|pixels| pixels.checked_mul(4));
-    if width == 0 || height == 0 || length != Some(image.rgba.len()) {
-        return None;
-    }
-    let pixels = Box::new(image.rgba.clone());
-    let (data, bytes) = (pixels.as_ptr().cast::<c_void>(), pixels.len());
-    let info = Box::into_raw(pixels).cast::<c_void>();
-    // SAFETY: `data` is `bytes` long and lives in the box behind `info` until `release`
-    // frees it, which the provider calls once when it goes
-    let provider = unsafe { CGDataProvider::with_data(info, data, bytes, Some(release)) };
-    let Some(provider) = provider else {
-        // SAFETY: no provider took the box, so it is still this function's to free
-        unsafe { drop(Box::from_raw(info.cast::<Vec<u8>>())) };
-        return None;
-    };
-    // SAFETY: a constant string Core Graphics defines
-    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
-    // SAFETY: the provider holds width x height pixels of four bytes, R, G, B and A, rows
-    // without padding, and the decode array may be null
-    unsafe {
-        CGImage::new(
-            width,
-            height,
-            8,
-            32,
-            width * 4,
-            Some(&space),
-            CGBitmapInfo(CGImageAlphaInfo::Last.0),
-            Some(&provider),
-            std::ptr::null(),
-            false,
-            CGColorRenderingIntent::RenderingIntentDefault,
-        )
-    }
-}
-
-// Frees the pixels an image owned, once its provider goes.
-unsafe extern "C-unwind" fn release(info: *mut c_void, _: NonNull<c_void>, _: usize) {
-    // SAFETY: `info` is the box `cg_image` gave the provider, which calls this once
-    unsafe { drop(Box::from_raw(info.cast::<Vec<u8>>())) };
+    let size = (image.width as usize, image.height as usize);
+    let format = CGBitmapInfo(CGImageAlphaInfo::Last.0);
+    crate::frame::owning(image.rgba.clone(), size, format)
 }
 
 /// The coverage of a mask the size of the image, one byte a pixel; None where it is of
@@ -511,6 +466,10 @@ mod tests {
         };
         session.resize(window, 1.0);
         session.start();
+        // a first frame, after which the fonts load
+        let mut pixels = [0];
+        let mut canvas = nsxiv_ng_render::Canvas::new(&mut pixels, 1, 1).unwrap();
+        session.draw(&mut canvas, 1.0, nsxiv_ng_session::Frame::default());
         while session.viewer().image().is_none() || session.title_height() == 0.0 {
             wakes.recv_timeout(Duration::from_secs(60)).expect("a wake");
             session.answers();

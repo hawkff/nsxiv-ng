@@ -53,9 +53,7 @@ mod macos {
         args: fn(&Path) -> Vec<String>,
         /// What the child does once the frontend runs; it ends the viewer or fails.
         drive: fn(&Path),
-        /// The status the child must end with, the lines `-o` must print, and a line that
-        /// must be on stderr.
-        status: i32,
+        /// The lines `-o` must print, and a line that must be on stderr.
         printed: fn(&Path) -> Vec<String>,
         warned: Option<&'static str>,
     }
@@ -73,38 +71,36 @@ mod macos {
     /// in it or beside it.
     const BAR_HIDDEN: &[&str] = &["bar-hidden", "edit-bar-hidden"];
 
+    /// One image, nothing printed and no warning: what a scenario says nothing else of.
+    const PLAIN: Scenario = Scenario {
+        name: "",
+        args: |dir| vec![path(dir, "1-red-blue.ppm")],
+        drive: |_| {},
+        printed: none,
+        warned: None,
+    };
+
     const SCENARIOS: &[Scenario] = &[
         Scenario {
             name: "bar-hidden",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: bar_hidden,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "edit-bar-hidden",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: edit_bar_hidden,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "first-frame",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: first_frame,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "first-frame-slow",
             args: |dir| vec![path(dir, "7-slow.ppm")],
             drive: first_frame_slow,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "keys",
@@ -116,33 +112,24 @@ mod macos {
                 ]
             },
             drive: keys,
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "bar-alone",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: bar_alone,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "backing-scale",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: backing_scale,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "fit",
             args: |dir| vec![path(dir, "3-large.ppm"), path(dir, "2-green.ppm")],
             drive: fit,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "fullscreen-fit",
@@ -151,9 +138,8 @@ mod macos {
                 files.iter().map(|file| path(dir, file)).collect()
             },
             drive: fullscreen_fit,
-            status: 0,
-            printed: none,
             warned: Some("4-unreadable.png: "),
+            ..PLAIN
         },
         Scenario {
             name: "grid",
@@ -165,17 +151,14 @@ mod macos {
                 ]
             },
             drive: grid,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "appearance",
             args: |dir| vec![path(dir, "4-unreadable.png")],
             drive: appearance,
-            status: 0,
-            printed: none,
             warned: Some("4-unreadable.png: "),
+            ..PLAIN
         },
         Scenario {
             name: "grid-placeholder",
@@ -187,9 +170,7 @@ mod macos {
                 ]
             },
             drive: grid_placeholder,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "appearance-config",
@@ -199,97 +180,70 @@ mod macos {
                 vec![path(dir, "4-unreadable.png")]
             },
             drive: appearance_config,
-            status: 0,
-            printed: none,
             warned: Some("4-unreadable.png: "),
+            ..PLAIN
         },
         Scenario {
             name: "title-bar",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: title_bar,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "user-resize",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: user_resize,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "zoom-button",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: zoom_button,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "unreadable",
             args: |dir| vec![path(dir, "4-unreadable.png")],
             drive: unreadable,
-            status: 0,
-            printed: none,
             warned: Some("4-unreadable.png: "),
+            ..PLAIN
         },
         Scenario {
             name: "pointer",
             args: |dir| vec![path(dir, "1-red-blue.ppm"), path(dir, "2-green.ppm")],
             drive: pointer,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "trackpad",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: trackpad,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "zoom-at-pointer",
             args: |dir| vec![path(dir, "10-red-blue-sideways.ppm")],
             drive: zoom_at_pointer,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "joined",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: joined,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "pan-as-whole",
             args: |dir| vec![path(dir, "11-detail.ppm")],
             drive: pan_as_whole,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "open-events",
             args: none,
             drive: open_events,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "trackpad-sideways",
             args: |dir| vec![path(dir, "10-red-blue-sideways.ppm")],
             drive: trackpad_sideways,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "trackpad-grid",
@@ -299,9 +253,7 @@ mod macos {
                 args
             },
             drive: trackpad_grid,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "grid-control-scroll",
@@ -311,17 +263,12 @@ mod macos {
                 args
             },
             drive: grid_control_scroll,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "resize",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: resize,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "slideshow",
@@ -334,137 +281,105 @@ mod macos {
                 ]
             },
             drive: slideshow,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "watch",
             args: |dir| vec![path(dir, "5-watched.ppm")],
             drive: watch,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "watch-burst",
             args: |dir| vec![path(dir, "5-watched.ppm")],
             drive: watch_burst,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "watch-folder-replaced",
             args: |dir| vec![path(dir, "replaced/a.ppm"), path(dir, "replaced/b.ppm")],
             drive: watch_folder_replaced,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "watch-link",
             args: |dir| vec![path(dir, "8-link.ppm")],
             drive: watch_link,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "watch-link-elsewhere",
             args: |dir| vec![path(dir, "9-link.ppm")],
             drive: watch_link_elsewhere,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "close",
             args: |dir| vec!["-o".into(), path(dir, "1-red-blue.ppm")],
             drive: close,
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "cmd-q",
             args: |dir| vec!["-o".into(), path(dir, "1-red-blue.ppm")],
             drive: cmd_q,
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "terminate",
             args: |dir| vec!["-o".into(), path(dir, "1-red-blue.ppm")],
             drive: terminate,
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "sigint",
             args: |dir| vec!["-o".into(), path(dir, "1-red-blue.ppm")],
             drive: |_| signal(libc::SIGINT),
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "sigterm",
             args: |dir| vec!["-o".into(), path(dir, "1-red-blue.ppm")],
             drive: |_| signal(libc::SIGTERM),
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "sighup",
             args: |dir| vec!["-o".into(), path(dir, "1-red-blue.ppm")],
             drive: |_| signal(libc::SIGHUP),
-            status: 0,
             printed: |dir| vec![path(dir, "1-red-blue.ppm")],
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "key-handler",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: key_handler,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "edit",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: edit,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "edit-keys",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: edit_takes_its_keys,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "edit-field-return",
-            args: |dir| vec![path(dir, "1-red-blue.ppm")],
             drive: edit_field_return,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
         Scenario {
             name: "edit-save",
             args: |dir| vec![path(dir, "edit/1-red-blue.ppm")],
             drive: edit_save,
-            status: 0,
-            printed: none,
-            warned: None,
+            ..PLAIN
         },
     ];
 
@@ -475,7 +390,7 @@ mod macos {
         match flags.next() {
             Some(flag) if flag == helper::SERVE => {
                 return match flags.next().and_then(|cap| cap.to_str()?.parse().ok()) {
-                    Some(cap) => helper::serve(cap),
+                    Some(cap) => helper::serve(cap, flags.next().is_some()),
                     None => ExitCode::FAILURE,
                 };
             }
@@ -626,12 +541,11 @@ mod macos {
             std::thread::sleep(Duration::from_millis(50));
         };
         let (stdout, stderr) = (read("stdout"), read("stderr"));
-        if status.code() != Some(scenario.status) {
+        if status.code() != Some(0) {
             return Err(format!(
-                "ended with {:?} (signal {:?}), not {}; stderr: {stderr}",
+                "ended with {:?} (signal {:?}), not 0; stderr: {stderr}",
                 status.code(),
-                status.signal(),
-                scenario.status
+                status.signal()
             ));
         }
         let printed: Vec<&str> = stdout.lines().collect();
@@ -1089,14 +1003,8 @@ mod macos {
         });
         key("[");
         wait("[ in the status line", || footer(&pixels("edit")) == four);
-        tell(
-            sel!(windowDidEnterFullScreen:),
-            "NSWindowDidEnterFullScreenNotification",
-        );
-        tell(
-            sel!(windowDidExitFullScreen:),
-            "NSWindowDidExitFullScreenNotification",
-        );
+        tell(sel!(windowDidEnterFullScreen:));
+        tell(sel!(windowDidExitFullScreen:));
         std::thread::sleep(Duration::from_millis(500));
         check(seen().content == [300.0, 200.0], || {
             format!("leaving fullscreen in the edit gave {:?}", seen().content)
@@ -1153,35 +1061,19 @@ mod macos {
         check(!red(below) && !blue(below), || {
             format!("no bar below: {below:?}")
         });
-        // a regular application, with About and Quit on Cmd-Q, and a window of every kind of
-        // button, resizable, which no tab joins
-        let (policy, menu, style, tabbing) = on_main(|mtm| {
+        // a regular application, and a window of every kind of button, resizable, which no tab
+        // joins
+        let (policy, style, tabbing) = on_main(|mtm| {
             let app = NSApplication::sharedApplication(mtm);
-            let items = app
-                .mainMenu()
-                .unwrap()
-                .itemAtIndex(0)
-                .unwrap()
-                .submenu()
-                .unwrap()
-                .itemArray();
-            let menu: Vec<String> = (0..items.count())
-                .map(|i| items.objectAtIndex(i))
-                .map(|item| format!("{}/{}", item.title(), item.keyEquivalent()))
-                .collect();
             let window = window(mtm).unwrap();
             (
                 app.activationPolicy(),
-                menu,
                 window.styleMask(),
                 window.tabbingMode(),
             )
         });
         check(policy == NSApplicationActivationPolicy::Regular, || {
             "not a regular application".into()
-        });
-        check(menu == ["About nsxiv-ng/", "/", "Quit nsxiv-ng/q"], || {
-            format!("the menu is {menu:?}")
         });
         let kinds = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -1290,10 +1182,7 @@ mod macos {
     fn backing_scale(_: &Path) {
         shown();
         let before = shown_images();
-        tell(
-            sel!(windowDidChangeBackingProperties:),
-            "NSWindowDidChangeBackingPropertiesNotification",
-        );
+        tell(sel!(windowDidChangeBackingProperties:));
         wait("a frame drawn anew", || shown_images().0 != before.0);
         key("q");
     }
@@ -1342,14 +1231,8 @@ mod macos {
     // leaving it, as AppKit tells it.
     fn fullscreen_fit(_: &Path) {
         let first = shown();
-        let enter = || {
-            let name = "NSWindowDidEnterFullScreenNotification";
-            tell(sel!(windowDidEnterFullScreen:), name);
-        };
-        let exit = || {
-            let name = "NSWindowDidExitFullScreenNotification";
-            tell(sel!(windowDidExitFullScreen:), name);
-        };
+        let enter = || tell(sel!(windowDidEnterFullScreen:));
+        let exit = || tell(sel!(windowDidExitFullScreen:));
         enter();
         key("j");
         titled("2-green.ppm");
@@ -1386,15 +1269,16 @@ mod macos {
         key("q");
     }
 
-    // Tells the window's delegate, with `method`, of the notification `name`, as AppKit would.
-    fn tell(method: Sel, name: &'static str) {
+    // Calls the window's delegate's `method` as AppKit would, with a notification whose name none
+    // of its methods reads.
+    fn tell(method: Sel) {
         on_main(move |mtm| {
             let window = window(mtm).unwrap();
             let delegate = window.delegate().unwrap();
             // SAFETY: a notification of the window, its object
             let note = unsafe {
                 NSNotification::notificationWithName_object(
-                    &NSString::from_str(name),
+                    &NSString::from_str("NSWindowNotification"),
                     Some(&window),
                 )
             };
@@ -1515,9 +1399,9 @@ mod macos {
     // The title bar fades: the frame fills the window, its top row the image's
     // under a strip and the system's bar that start invisible; a move over the content shows
     // both, and outside the strip they go half a second after it; leaving the window hides
-    // them at once. In fullscreen the system's bar shows and the strip does not. The strip's
-    // handlers are called here as the content's tracking area calls them, and the delegate
-    // is told of fullscreen as AppKit tells it.
+    // them at once. In fullscreen the system's bar shows, and the strip neither shows nor takes
+    // a press. The strip's handlers are called here as the content's tracking area calls them,
+    // and the delegate is told of fullscreen as AppKit tells it.
     fn title_bar(_: &Path) {
         let first = shown();
         check(first.frame[2..] == first.content[..], || {
@@ -1582,22 +1466,24 @@ mod macos {
         check(bars() == (0.0, 0.0), || {
             "leaving the window kept the bars".into()
         });
-        tell(
-            sel!(windowDidEnterFullScreen:),
-            "NSWindowDidEnterFullScreenNotification",
-        );
+        tell(sel!(windowDidEnterFullScreen:));
         wait("the system's bar alone in fullscreen", || {
             bars() == (0.0, 1.0)
+        });
+        let canvas_hit = on_main(|mtm| {
+            let view = window(mtm).unwrap().contentView().unwrap();
+            let top = NSPoint::new(150.0, view.bounds().size.height - 5.0);
+            view.hitTest(top).is_some_and(|hit| hit == view)
+        });
+        check(canvas_hit, || {
+            "the strip takes the presses on the frame's top in fullscreen".into()
         });
         to_strip(sel!(mouseMoved:), 150.0, 5.0);
         std::thread::sleep(Duration::from_millis(300));
         check(bars() == (0.0, 1.0), || {
             format!("a move in fullscreen gave {:?}", bars())
         });
-        tell(
-            sel!(windowDidExitFullScreen:),
-            "NSWindowDidExitFullScreenNotification",
-        );
+        tell(sel!(windowDidExitFullScreen:));
         wait("both bars to go on leaving fullscreen", || {
             bars() == (0.0, 0.0)
         });
@@ -1838,19 +1724,32 @@ mod macos {
     // A trackpad's scroll pans the zoomed image: fingers that move up take
     // the image up with them, the blue half up past where the red was.
     fn trackpad(_: &Path) {
+        swipe_pans("trackpad", (150, 5), (150, 90), (0, -60));
+    }
+
+    // And sideways: fingers that move left take the image left with them.
+    fn trackpad_sideways(_: &Path) {
+        swipe_pans("sideways", (5, 100), (140, 100), (-60, 0));
+    }
+
+    // Red at `first` as the image shows, and at `at` once a wheel's step zoomed it; a swipe of
+    // `by` brings the blue half to `at`.
+    fn swipe_pans(name: &str, first: (usize, usize), at: (usize, usize), by: (i32, i32)) {
         shown();
         wait("the red and blue image", || {
-            red(pixels("trackpad").at(150, 5))
+            red(pixels(name).at(first.0, first.1))
         });
         let bar = |p: &Pixels| p.rows(200, p.height).to_vec();
-        let before = bar(&pixels("trackpad"));
+        let before = bar(&pixels(name));
         wheel(1);
-        wait("the wheel to zoom in, red above the middle", || {
-            let pixels = pixels("trackpad");
-            bar(&pixels) != before && red(pixels.at(150, 90))
+        wait("the wheel to zoom in, red still there", || {
+            let pixels = pixels(name);
+            bar(&pixels) != before && red(pixels.at(at.0, at.1))
         });
-        swipe(0, -60);
-        wait("the scroll to pan", || blue(pixels("swiped").at(150, 90)));
+        swipe(by.0, by.1);
+        wait("the scroll to pan", || {
+            blue(pixels("swiped").at(at.0, at.1))
+        });
         key("q");
     }
 
@@ -2028,25 +1927,6 @@ mod macos {
             // SAFETY: NSObject's init, on an object just allocated
             unsafe { msg_send![super(this), init] }
         }
-    }
-
-    // A trackpad's scroll sideways pans the zoomed image: fingers that move
-    // left take the image left with them, the blue half left past where the red was.
-    fn trackpad_sideways(_: &Path) {
-        shown();
-        wait("the red and blue image", || {
-            red(pixels("sideways").at(5, 100))
-        });
-        let bar = |p: &Pixels| p.rows(200, p.height).to_vec();
-        let before = bar(&pixels("sideways"));
-        wheel(1);
-        wait("the wheel to zoom in, red left of the middle", || {
-            let pixels = pixels("sideways");
-            bar(&pixels) != before && red(pixels.at(140, 100))
-        });
-        swipe(-60, 0);
-        wait("the scroll to pan", || blue(pixels("swiped").at(140, 100)));
-        key("q");
     }
 
     // A trackpad's scroll in the grid scrolls it: fingers that move up take

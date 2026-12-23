@@ -71,6 +71,19 @@ pub fn over(source: u32, under: u32) -> u32 {
     pixel
 }
 
+/// A premultiplied color at `coverage` out of 255, rounded.
+pub(crate) fn tint(color: u32, coverage: u8) -> u32 {
+    if coverage == 255 {
+        return color;
+    }
+    let mut pixel = 0;
+    for shift in [0, 8, 16, 24] {
+        let channel = ((color >> shift) & 0xff) * u32::from(coverage) + 127;
+        pixel |= (channel / 255) << shift;
+    }
+    pixel
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

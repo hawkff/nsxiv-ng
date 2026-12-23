@@ -38,7 +38,7 @@ use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _,
     CreateGCAux, CreateWindowAux, EventMask, ImageFormat, KeyButMask, KeyReleaseEvent, Mapping,
-    MotionNotifyEvent, PropMode, Visualid, WindowClass,
+    PropMode, Visualid, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -387,7 +387,9 @@ impl X11Window {
         else {
             if !self.refused {
                 self.refused = true;
-                eprintln!("{APP_NAME}: a frame of {width}x{height} pixels is too large to draw");
+                crate::say(&format!(
+                    "a frame of {width}x{height} pixels is too large to draw"
+                ));
             }
             return;
         };
@@ -478,7 +480,6 @@ impl X11Window {
                 let y = y + top;
                 let start = usize::from(y) * row;
                 let piece = &self.plain[start..start + usize::from(rows) * row];
-                let bytes: Vec<u8> = piece.iter().flat_map(|p| p.to_ne_bytes()).collect();
                 let _ = self.conn.put_image(
                     ImageFormat::Z_PIXMAP,
                     window,
@@ -489,7 +490,7 @@ impl X11Window {
                     y as i16,
                     0,
                     depth,
-                    &bytes,
+                    bytemuck::cast_slice(piece),
                 );
             }
         }
@@ -596,8 +597,8 @@ impl X11Window {
         let owned = (self.clipboard).own(&self.conn, &self.atoms, window, time, data, image);
         match owned {
             Ok(true) => {}
-            Ok(false) => eprintln!("{APP_NAME}: cannot take the clipboard: another client has it"),
-            Err(e) => eprintln!("{APP_NAME}: cannot take the clipboard: {e}"),
+            Ok(false) => crate::say("cannot take the clipboard: another client has it"),
+            Err(e) => crate::say(&format!("cannot take the clipboard: {e}")),
         }
     }
 
@@ -835,7 +836,6 @@ fn handle(driver: &mut Driver<X11Window>, event: Event) {
             }
         }
         Event::MotionNotify(motion) => {
-            let motion = latest_motion(&mut x.queue, motion);
             let at = point(motion.event_x, motion.event_y);
             driver.event(|session| session.pointer_moved(at));
         }
@@ -920,7 +920,7 @@ fn handle(driver: &mut Driver<X11Window>, event: Event) {
                 return;
             }
             // the window is not the terminal, so this garbles nothing
-            eprintln!("{APP_NAME}: {}", crate::printable(&error_line(&error)));
+            crate::say(&error_line(&error));
         }
         _ => {}
     }
@@ -965,19 +965,10 @@ fn repeated(queue: &VecDeque<Event>, release: &KeyReleaseEvent) -> bool {
         if press.detail == release.detail && press.time == release.time)
 }
 
-/// The latest of a run of motions: the queued ones up to the next event of another kind.
-fn latest_motion(queue: &mut VecDeque<Event>, mut motion: MotionNotifyEvent) -> MotionNotifyEvent {
-    while let Some(Event::MotionNotify(next)) = queue.front() {
-        motion = *next;
-        queue.pop_front();
-    }
-    motion
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use x11rb::protocol::xproto::{FocusInEvent, KeyPressEvent};
+    use x11rb::protocol::xproto::{FocusInEvent, KeyPressEvent, MotionNotifyEvent};
 
     fn press(keycode: u8) -> Event {
         Event::KeyPress(KeyPressEvent {
@@ -1065,23 +1056,6 @@ mod tests {
             kinds(&queue),
             ["press 38", "press 38", "motion 5", "press 38"]
         );
-    }
-
-    #[test]
-    fn of_a_run_of_motions_the_latest_counts() {
-        let mut queue = VecDeque::from([motion(2), motion(3), press(44), motion(4)]);
-        let MotionNotifyEvent { event_x, .. } = latest_motion(
-            &mut queue,
-            MotionNotifyEvent {
-                event_x: 1,
-                ..MotionNotifyEvent::default()
-            },
-        );
-        assert_eq!(event_x, 3);
-        assert_eq!(kinds(&queue), ["press 44", "motion 4"]);
-        let MotionNotifyEvent { event_x, .. } =
-            latest_motion(&mut VecDeque::new(), MotionNotifyEvent::default());
-        assert_eq!(event_x, 0, "alone");
     }
 
     #[test]

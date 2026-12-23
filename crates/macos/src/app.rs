@@ -27,7 +27,7 @@ use nsxiv_ng_session::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSBackingStoreType, NSBeep, NSColor, NSColorSpace, NSEvent,
@@ -50,7 +50,7 @@ use objc2_quartz_core::{
 use crate::fonts;
 use crate::frame;
 use crate::geometry::{fit, flip, kept_shape, placed, zoomed};
-use crate::keys::key_name;
+use crate::keys::{ESCAPE, key_name};
 use crate::title::TitleStrip;
 use crate::watch::Watch;
 
@@ -238,7 +238,7 @@ fn open_viewer(mtm: MainThreadMarker, delegate: &Delegate, start: Start, files: 
         timer: 0,
         watch: Watch::new(),
         field: None,
-        field_target: FieldTarget::new(mtm),
+        delegate: delegate.retain(),
         fields: 0,
     };
     VIEWER.with(|cell| *cell.borrow_mut() = Some(viewer));
@@ -299,10 +299,10 @@ struct Viewer {
     deadline: Option<Instant>,
     timer: u64,
     watch: Watch,
-    /// An edit's text field, while it is open, and what its Return tells. Each field gets a
-    /// number of its own, its tag, which a queued end of it names.
+    /// An edit's text field, while it is open, and the delegate, which its Return tells. Each
+    /// field gets a number of its own, its tag, which a queued end of it names.
     field: Option<Retained<NSTextField>>,
-    field_target: Retained<FieldTarget>,
+    delegate: Retained<Delegate>,
     fields: isize,
 }
 
@@ -565,7 +565,7 @@ impl Viewer {
         };
         let session = &mut self.session;
         let mut drawn = false;
-        let locked = frame::draw_into(self.surfaces.get(next), |pixels| {
+        let locked = frame::draw_into(self.surfaces.get(next), kept, |pixels| {
             if let Some(mut canvas) = Canvas::new(pixels, width, height) {
                 let frame = Frame {
                     kept,
@@ -845,7 +845,7 @@ impl Viewer {
         field.setFocusRingType(NSFocusRingType::None);
         // SAFETY: the target lives as long as the viewer, and takes the action's selector
         unsafe {
-            field.setTarget(Some(&self.field_target));
+            field.setTarget(Some(&self.delegate));
             field.setAction(Some(sel!(ended:)));
         }
         self.fields += 1;
@@ -991,9 +991,6 @@ fn key(event: &NSEvent) -> bool {
     taken
 }
 
-/// Escape's virtual key code.
-const ESCAPE: u16 = 53;
-
 /// Space's virtual key code.
 const SPACE: u16 = 49;
 
@@ -1016,14 +1013,9 @@ fn copy(put: impl FnOnce(&NSPasteboard, (&NSString, &NSString)) -> bool) -> bool
         return false;
     };
     board.clearContents();
-    // SAFETY: a constant string AppKit defines
-    let string = unsafe { NSPasteboardTypeString };
-    put(&board, (png_type(), string))
-}
-
-fn png_type() -> &'static NSString {
-    // SAFETY: a constant string AppKit defines
-    unsafe { NSPasteboardTypePNG }
+    // SAFETY: constant strings AppKit defines
+    let types = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeString) };
+    put(&board, types)
 }
 
 // What a copy that failed asks: a warning and a beep.
@@ -1183,7 +1175,7 @@ fn window(
 }
 
 define_class!(
-    /// What the application and its window tell the viewer.
+    /// What the application, its window and an edit's text field tell the viewer.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "NsxivNgDelegate"]
@@ -1320,16 +1312,9 @@ define_class!(
             later(Viewer::left_fullscreen);
         }
     }
-);
 
-define_class!(
-    /// What an edit's text field tells as Return ends it.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "NsxivNgFieldTarget"]
-    struct FieldTarget;
-
-    impl FieldTarget {
+    impl Delegate {
+        // Return in an edit's text field
         #[unsafe(method(ended:))]
         fn ended(&self, sender: &AnyObject) {
             // SAFETY: an action's sender is the control that sent it, here a text field
@@ -1338,14 +1323,6 @@ define_class!(
         }
     }
 );
-
-impl FieldTarget {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
-        // SAFETY: NSObject's init, on an object just allocated
-        unsafe { msg_send![super(this), init] }
-    }
-}
 
 impl Delegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {

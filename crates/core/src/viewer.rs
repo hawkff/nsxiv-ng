@@ -131,7 +131,6 @@ struct PendingLoad {
     request: u64,
     // a reload keeps the turn and the view where it can
     reload: bool,
-    old_size: Size,
 }
 
 pub struct Viewer {
@@ -188,8 +187,8 @@ impl Viewer {
     /// A viewer whose slideshow delay, color steps, zoom levels, pan step and thumbnail sizes
     /// come from `config`.
     pub fn with_config(options: Options, files: Vec<FileEntry>, config: &Config) -> Self {
-        // Options and a Config built in code skip the parsers' checks, so start_at may be 0
-        // and the delays and steps odd
+        // Options and a Config built in code skip the parsers' checks, so the delays and steps
+        // may be odd
         let current = options
             .start_at
             .saturating_sub(1)
@@ -381,12 +380,7 @@ impl Viewer {
             right += &format!("{}% | ", (self.viewport.zoom() * 100.0).round());
         }
         right += &format!("{}/{}", self.current + 1, self.files.len());
-        let name = entry
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        (name, right)
+        (entry.name(), right)
     }
 
     // MARK: events
@@ -421,25 +415,17 @@ impl Viewer {
         self.animation_held = false;
         self.shown = request;
         self.frame_index = 0;
-        let name = |entry: &FileEntry| {
-            entry
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
         self.error_text = match (&image, self.current_entry()) {
             (Ok(_), _) => None,
             (Err(_), None) => Some("no images".to_owned()),
             (Err(LoadError::Unreadable), Some(entry)) => {
-                Some(format!("could not load: {}", name(entry)))
+                Some(format!("could not load: {}", entry.name()))
             }
             (Err(LoadError::TooLarge(Some(size))), _) => {
                 Some(format!("too large: {}x{}", size.width, size.height))
             }
             (Err(LoadError::TooLarge(None)), Some(entry)) => {
-                Some(format!("too large: {}", name(entry)))
+                Some(format!("too large: {}", entry.name()))
             }
             (Err(LoadError::NoPreview), Some(_)) => {
                 Some("could not load: no preview in RAW".to_owned())
@@ -449,7 +435,8 @@ impl Viewer {
         let size = self.display_size().unwrap_or_default();
         if pending.reload {
             // a fit mode fits a file whose size changed, say one a key-handler turned
-            let reset = size != pending.old_size && self.viewport.scale_mode() != ScaleMode::Manual;
+            let reset = size != self.viewport.image_size()
+                && self.viewport.scale_mode() != ScaleMode::Manual;
             self.viewport.set_image_size(size, reset);
         } else {
             self.emit(Effect::FitWindow);
@@ -504,8 +491,11 @@ impl Viewer {
             self.next_frame();
         }
         // the frame on screen may be one that just decoded, say again after a step back past
-        // the frames an animation keeps, which a paused animation would never redraw
-        self.emit(Effect::Redraw(Part::Image));
+        // the frames an animation keeps, told with no new delay, which a paused animation would
+        // never redraw; frames decoded ahead of it change the bar's count alone
+        if delays.is_empty() || self.frame_index >= first {
+            self.emit(Effect::Redraw(Part::Image));
+        }
         self.emit(Effect::Redraw(Part::Bar));
         self.take()
     }
@@ -532,12 +522,7 @@ impl Viewer {
             Timer::Slideshow if self.slideshow_running => {
                 // an image still decoding is not skipped; otherwise the next one, wrapping like nsxiv
                 if self.pending.is_none() {
-                    let next = if self.current + 1 < self.files.len() {
-                        self.current + 1
-                    } else {
-                        0
-                    };
-                    self.set_current(next);
+                    self.set_current((self.current + 1) % self.files.len().max(1));
                 }
                 // a decoding image starts the countdown once it shows, in loaded
                 if self.pending.is_none() {
@@ -715,7 +700,6 @@ impl Viewer {
         self.pending = Some(PendingLoad {
             request: self.requests,
             reload,
-            old_size: self.viewport.image_size(),
         });
         self.emit(Effect::Load {
             request: self.requests,
@@ -766,7 +750,6 @@ impl Viewer {
             self.pending = Some(PendingLoad {
                 request: self.requests,
                 reload: false,
-                old_size: Size::default(),
             });
             let fx = self.loaded(self.requests, Err(LoadError::Unreadable));
             self.fx.extend(fx);
@@ -844,16 +827,8 @@ impl Viewer {
         };
         self.rotation = (self.rotation + turn) % 360;
         // a turn pressed while the image loads waits for it: loading fits the turned size
-        let Some(size) = self.image.as_ref().map(|i| i.size) else {
+        let Some(turned) = self.display_size() else {
             return;
-        };
-        let turned = if self.rotation.is_multiple_of(180) {
-            size
-        } else {
-            Size {
-                width: size.height,
-                height: size.width,
-            }
         };
         // a fit mode fits the turned image again, as nsxiv does
         let reset = self.viewport.scale_mode() != ScaleMode::Manual;
@@ -1063,9 +1038,10 @@ impl Viewer {
         self.emit(Effect::Redraw(Part::Bar));
     }
 
+    // `removed` is ascending
     fn remove_files(&mut self, removed: &[usize]) {
         let kept: Vec<usize> = (0..self.files.len())
-            .filter(|i| !removed.contains(i))
+            .filter(|i| removed.binary_search(i).is_err())
             .collect();
         if kept.len() == self.files.len() {
             return;
@@ -1084,7 +1060,7 @@ impl Viewer {
         let mut i = 0;
         self.files.retain(|_| {
             i += 1;
-            !removed.contains(&(i - 1))
+            removed.binary_search(&(i - 1)).is_err()
         });
         self.grid.set_count(self.files.len());
         self.grid.reveal(self.current);
@@ -1567,32 +1543,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_inserted_after_keeps_the_current_one_the_marks_and_the_anchor_of_m() {
-        let mut v = started(Options::default(), 5);
-        let fx = v.navigate(2);
-        answer(&mut v, fx);
-        v.toggle_mark(1);
-        v.toggle_mark(4);
-        let fx = v.insert_after(vec![PathBuf::from("/pics/opened.png")]);
-        assert_eq!(
-            names(&v),
-            ["0.png", "1.png", "2.png", "opened.png", "3.png", "4.png"]
-        );
-        assert_eq!(v.current(), 2);
-        assert!(loads(&fx).is_empty(), "nothing loads");
-        assert!(fx.contains(&Effect::Redraw(Part::Bar)), "the bar counts it");
-        let marked: Vec<_> = (v.files().iter().enumerate())
-            .filter(|(_, f)| f.marked)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(marked, [1, 5]);
-        // M marks from 4.png, marked last and now sixth, back to the current file
-        press(&mut v, "M");
-        assert_eq!(v.mark_count(), 5);
-        assert!((1..6).all(|i| v.files()[i].marked));
-    }
-
-    #[test]
     fn a_file_inserted_after_leaves_c_6_on_the_file_it_named() {
         // C-6 names 2.png, visited before 1.png, the current file; the insert goes between
         let mut v = started(Options::default(), 3);
@@ -1627,6 +1577,10 @@ mod tests {
         );
         assert_eq!(v.current(), 2);
         assert!(loads(&fx).is_empty(), "nothing loads");
+        assert!(
+            fx.contains(&Effect::Redraw(Part::Bar)),
+            "the bar counts them"
+        );
         let marked: Vec<_> = (v.files().iter().enumerate())
             .filter(|(_, f)| f.marked)
             .map(|(i, _)| i)
@@ -1993,17 +1947,13 @@ mod tests {
     #[test]
     fn a_load_the_viewer_moved_past_changes_nothing() {
         let mut v = Viewer::new(Options::default(), files(3));
-        let first = v.start().iter().find_map(|e| match e {
-            Effect::Load { request, .. } => Some(*request),
-            _ => None,
-        });
+        let first = load_request(&v.start());
         v.key(&Keystroke::new("j"));
-        assert_eq!(v.awaited(), Some(first.unwrap() + 1));
-        assert_eq!(v.loaded(first.unwrap(), Ok(still())), []);
+        assert_eq!(v.awaited(), Some(first + 1));
+        assert_eq!(v.loaded(first, Ok(still())), []);
         assert!(v.image().is_none() && v.current() == 1);
         assert_eq!(
-            v.loaded(first.unwrap() + 1, Err(LoadError::Unreadable))
-                .last(),
+            v.loaded(first + 1, Err(LoadError::Unreadable)).last(),
             Some(&Effect::Redraw(Part::Bar))
         );
         assert_eq!(v.error_text(), Some("could not load: 1.png"));
@@ -2104,12 +2054,7 @@ mod tests {
         answer(&mut v, fx);
         assert_eq!(v.current(), 0, "the slideshow wraps, like nsxiv");
         let mut v = Viewer::new(Options::default(), files(1));
-        let fx = v.start();
-        let Some(Effect::Load { request, .. }) =
-            fx.into_iter().find(|e| matches!(e, Effect::Load { .. }))
-        else {
-            panic!()
-        };
+        let request = load_request(&v.start());
         let gif = ImageInfo {
             delays: vec![0.1, 0.2],
             ..still()
@@ -2139,12 +2084,7 @@ mod tests {
             },
             files(2),
         );
-        let fx = v.start();
-        let Some(Effect::Load { request, .. }) =
-            fx.into_iter().find(|e| matches!(e, Effect::Load { .. }))
-        else {
-            panic!()
-        };
+        let request = load_request(&v.start());
         let gif = ImageInfo {
             delays: vec![0.1, 0.2],
             ..still()
@@ -2170,12 +2110,7 @@ mod tests {
     #[test]
     fn an_animation_still_decoding_stays_paused_after_an_edit_until_played() {
         let mut v = Viewer::new(Options::default(), files(1));
-        let fx = v.start();
-        let Some(Effect::Load { request, .. }) =
-            fx.into_iter().find(|e| matches!(e, Effect::Load { .. }))
-        else {
-            panic!()
-        };
+        let request = load_request(&v.start());
         // its first frame alone, the rest still to decode
         let first = ImageInfo {
             delays: vec![0.1],
@@ -2335,7 +2270,11 @@ mod tests {
             "the bar names the next file at once"
         );
         v.key(&Keystroke::new(">"));
-        v.loaded(load_request(&fx), Ok(still()));
+        assert!(
+            v.loaded(load_request(&fx), Ok(still()))
+                .contains(&Effect::Timer(Timer::Slideshow, 2.0)),
+            "a file picked during a slideshow gets the whole delay"
+        );
         assert_eq!(
             v.display_size(),
             Some(Size {
@@ -2444,6 +2383,35 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_while_a_reshaped_file_reloads_still_fits_it() {
+        let mut v = started(Options::default(), 1);
+        press(&mut v, "W");
+        let request = load_request(&v.key(&Keystroke::new("r")).unwrap());
+        v.key(&Keystroke::new(">"));
+        let size = Size {
+            width: 160.0,
+            height: 320.0,
+        };
+        v.loaded(request, Ok(ImageInfo { size, ..still() }));
+        assert_eq!(v.viewport().zoom(), 2.0);
+    }
+
+    #[test]
+    fn frames_decoded_ahead_redraw_the_bar_alone() {
+        let mut v = Viewer::new(Options::default(), files(1));
+        let request = load_request(&v.start());
+        let first = ImageInfo {
+            complete: false,
+            ..still()
+        };
+        v.loaded(request, Ok(first));
+        let fx = v.frames_decoded(request, 0, &[0.1, 0.2], false);
+        assert!(fx.contains(&Effect::Redraw(Part::Image)));
+        let fx = v.frames_decoded(request, 2, &[0.3], false);
+        assert_eq!(fx, [Effect::Redraw(Part::Bar)]);
+    }
+
+    #[test]
     fn an_animation_plays_its_frames_as_they_decode() {
         let mut v = Viewer::new(Options::default(), files(2));
         let request = load_request(&v.start());
@@ -2538,19 +2506,5 @@ mod tests {
         assert_eq!(color_factor(32, 32, 1e308), 1e308);
         assert_eq!(color_factor(16, 32, 1e308), 1e308 / 2.0);
         assert_eq!(color_value(16, crate::config::GAMMA_MAX), 5.5);
-    }
-
-    #[test]
-    fn a_file_picked_during_a_slideshow_gets_the_whole_delay() {
-        let mut v = started(
-            Options {
-                slideshow: Some(2.0),
-                ..Options::default()
-            },
-            3,
-        );
-        let fx = v.key(&Keystroke::new("j")).unwrap();
-        let shown = v.loaded(load_request(&fx), Ok(still()));
-        assert!(shown.contains(&Effect::Timer(Timer::Slideshow, 2.0)));
     }
 }

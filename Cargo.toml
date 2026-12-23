@@ -24,3 +24,8 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+# one binary a user waits on to start; panics unwind, as a decoder's fails its file alone
+[profile.release]
+lto = true
+codegen-units = 1

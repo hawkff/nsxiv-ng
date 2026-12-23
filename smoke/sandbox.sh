@@ -39,6 +39,7 @@ fail() {
     [ ! -s "$pics/stderr" ] || sed 's/^/  viewer: /' "$pics/stderr" >&2
     exit 1
 }
+. "$(dirname "$0")/lib/run.sh"
 
 # the status line, against Landlock as this kernel offers it: its ABI version, or why none;
 # with $1, it must say that a libheif plugin did not load
@@ -62,30 +63,12 @@ status_line() {
 }
 status_line
 
-# a display of its own, on a number the server picks. -noreset: with no client left between two
+# -noreset: with no client left between two
 # viewers the server would start over each time, and the one failure seen here, a viewer refused
 # its display, came between two viewers
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp -noreset 3>"$pics/display" \
-    2>"$pics/xvfb.log" &
-xvfb=$!
-for _ in $(seq 100); do
-    [ -s "$pics/display" ] && break
-    sleep 0.1
-done
-[ -s "$pics/display" ] || fail "Xvfb did not start: $(cat "$pics/xvfb.log")"
-DISPLAY=:$(cat "$pics/display")
-export DISPLAY
-unset WAYLAND_DISPLAY
-for _ in $(seq 100); do
-    xdotool getdisplaygeometry >/dev/null 2>&1 && break
-    sleep 0.1
-done
-xdotool getdisplaygeometry >/dev/null 2>&1 || fail "$DISPLAY takes no connection"
+start_xvfb 1280x800 -noreset
 export XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache"
-# the status bar shown from the start, which the checks here read, as the config's show_bar
-# asks; the viewer starts it hidden otherwise
-mkdir -p "$XDG_CONFIG_HOME/nsxiv-ng"
-echo 'show_bar = true' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+show_bar
 
 fixtures=$(cd "$(dirname "$0")/../testdata/fixtures" && pwd)
 # red on the left, green on the right
@@ -94,12 +77,14 @@ cat >"$pics/shapes.svg" <<'EOF'
 <rect width="100" height="100" fill="#f00"/><rect x="100" width="100" height="100" fill="#0f0"/>
 </svg>
 EOF
-# a billion octaves of noise, which no decode finishes
-cat >"$pics/noise.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><filter id="f">
-<feTurbulence baseFrequency="0.05" numOctaves="1000000000"/></filter>
-<rect width="64" height="64" filter="url(#f)"/></svg>
-EOF
+# 40,000 filter steps over a large canvas, which take minutes and little memory
+{
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><filter id="f">'
+    for _ in $(seq 20000); do
+        echo '<feMorphology operator="dilate" radius="9"/><feMorphology radius="9"/>'
+    done
+    echo '</filter><circle cx="2000" cy="2000" r="900" filter="url(#f)"/></svg>'
+} >"$pics/endless.svg"
 magick -size 100x100 xc:blue "$pics/outside.png"
 # green, and over its middle the blue PNG outside it, named by its path
 cat >"$pics/outside.svg" <<EOF
@@ -109,11 +94,6 @@ cat >"$pics/outside.svg" <<EOF
 EOF
 magick -size 200x100 xc:gray "$pics/gray.png"
 
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
 # starts the viewer on the files given, its stderr kept
 open() {
     "$bin" "$@" 2>"$pics/stderr" &
@@ -221,20 +201,20 @@ echo "sandbox: the SVG drew without the PNG it names outside it"
 # a helper killed in a decode, then one held past the timeout: the window comes with the text
 # of what went wrong, and the next file, an SVG past a PNG, decodes in a new helper
 for way in killed held; do
-    open "$pics/noise.svg" "$pics/gray.png" "$pics/shapes.svg"
+    open "$pics/endless.svg" "$pics/gray.png" "$pics/shapes.svg"
     if [ "$way" = killed ]; then
-        # the helper that decodes the noise, a second into it
+        # the helper that decodes the endless file, a second into it
         for _ in $(seq 100); do
             helper=$(pgrep -P "$viewer" -f -- '--decode-helper ' | head -1) && [ -n "$helper" ] &&
                 break
             sleep 0.1
         done
-        [ -n "$helper" ] || fail "no helper started for the noise"
+        [ -n "$helper" ] || fail "no helper started for the endless file"
         sleep 1
         pkill -KILL -P "$viewer" -f -- '--decode-helper '
-        titled noise.svg 10
+        titled endless.svg 10
     else
-        titled noise.svg 45
+        titled endless.svg 45
     fi
     # the window's rows above the bar: white, with dark text
     for _ in $(seq 50); do
@@ -245,7 +225,7 @@ for way in killed held; do
     done
     [ "$(magick "$pics/$way.png" -gravity north -crop 100%x90%+0+0 \
         -format '%[fx:mean > 0.8 && minima.r < 0.3]' info:)" = 1 ] ||
-        fail "the window shows no text of what went wrong with the noise"
+        fail "the window shows no text of what went wrong with the endless file"
     running "$viewer" || fail "the viewer ended with its helper $way"
     xdotool key j
     titled gray.png 10
@@ -257,13 +237,13 @@ for way in killed held; do
     killed) why='the decoder crashed' ;;
     held) why='the decoder ran out of time' ;;
     esac
-    grep -qx "nsxiv-ng: $pics/noise.svg: $why" "$pics/stderr" ||
+    grep -qx "nsxiv-ng: $pics/endless.svg: $why" "$pics/stderr" ||
         fail "stderr does not say $why: $(cat "$pics/stderr")"
     echo "sandbox: a helper $way in a decode left the viewer showing the next file; stderr: $why"
 done
 
 # a viewer that goes, killed or on q, takes its helpers with it, also one in a decode that
-# never finishes: the noise, the second file, decoded ahead behind a PNG with q
+# never finishes: the endless one, the second file, decoded ahead behind a PNG with q
 helpers() { pgrep -P "$viewer" -f -- '--decode-helper ' | tr '\n' ' '; }
 # whether every process of $1 has ended within three seconds; an ended one may stay a zombie
 # of a parent that does not reap it
@@ -281,9 +261,9 @@ ended() {
 }
 for way in killed quit; do
     case $way in
-    killed) open "$pics/noise.svg" ;;
+    killed) open "$pics/endless.svg" ;;
     quit)
-        open "$pics/gray.png" "$pics/noise.svg"
+        open "$pics/gray.png" "$pics/endless.svg"
         titled gray.png 10
         ;;
     esac
@@ -293,10 +273,10 @@ for way in killed quit; do
         [ -n "$decoding" ] && break
         sleep 0.1
     done
-    [ -n "$decoding" ] || fail "no helper started for the noise"
+    [ -n "$decoding" ] || fail "no helper started for the endless file"
     sleep 1
     decoding=$(helpers)
-    [ -n "$decoding" ] || fail "the helper for the noise ended before its viewer, $way"
+    [ -n "$decoding" ] || fail "the helper for the endless file ended before its viewer, $way"
     case $way in
     killed)
         kill -KILL "$viewer"

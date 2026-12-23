@@ -130,6 +130,7 @@ fi
 # runner's path can hold none
 work=$(mktemp -d /tmp/smoke.XXXXXX)
 trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 # A modprobe that leaves module options off the insmod lines it shows: on a host whose kernel
 # command line carries options for a module, modprobe appends them there, and virtme-ng 1.35,
 # which builds the guest's initramfs from those lines, reads them as part of the module's path.

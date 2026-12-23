@@ -91,6 +91,8 @@ pub(crate) fn load() -> Option<String> {
     })
 }
 
+// the field each symbol goes to gives the type of its transmute
+#[allow(clippy::missing_transmute_annotations)]
 fn open() -> Option<Libheif> {
     // SAFETY: dlopen of a library by its soname; its constructors run as they would at link time
     let library =
@@ -98,97 +100,43 @@ fn open() -> Option<Libheif> {
     if library.is_null() {
         return None;
     }
-    // Each symbol becomes the function type libheif's header declares for it.
+    // Each symbol becomes the function type its field declares, as libheif's header has it.
     macro_rules! symbol {
-        ($name:literal, $type:ty) => {{
+        ($name:literal) => {{
             // SAFETY: library is a live handle from dlopen, which is never closed
             let address = unsafe { libc::dlsym(library, concat!($name, "\0").as_ptr().cast()) };
             if address.is_null() {
                 return None;
             }
-            // SAFETY: a function's non-null address, as $type matches its C declaration
-            unsafe { std::mem::transmute::<*mut c_void, $type>(address) }
+            // SAFETY: a function's non-null address, as the field's type matches its C declaration
+            unsafe { std::mem::transmute::<*mut c_void, _>(address) }
         }};
     }
-    let init = symbol!("heif_init", unsafe extern "C" fn(*mut c_void) -> HeifError);
+    let init: unsafe extern "C" fn(*mut c_void) -> HeifError = symbol!("heif_init");
     let lib = Libheif {
-        version: symbol!("heif_get_version", unsafe extern "C" fn() -> *const c_char),
-        context_alloc: symbol!("heif_context_alloc", unsafe extern "C" fn() -> Opaque),
-        context_free: symbol!("heif_context_free", unsafe extern "C" fn(Opaque)),
-        set_maximum_size: symbol!(
-            "heif_context_set_maximum_image_size_limit",
-            unsafe extern "C" fn(Opaque, c_int)
-        ),
-        read_from_memory: symbol!(
-            "heif_context_read_from_memory_without_copy",
-            unsafe extern "C" fn(Opaque, *const c_void, usize, *const c_void) -> HeifError
-        ),
-        primary_image: symbol!(
-            "heif_context_get_primary_image_handle",
-            unsafe extern "C" fn(Opaque, *mut Opaque) -> HeifError
-        ),
-        handle_width: symbol!(
-            "heif_image_handle_get_width",
-            unsafe extern "C" fn(Opaque) -> c_int
-        ),
-        handle_height: symbol!(
-            "heif_image_handle_get_height",
-            unsafe extern "C" fn(Opaque) -> c_int
-        ),
-        premultiplied: symbol!(
-            "heif_image_handle_is_premultiplied_alpha",
-            unsafe extern "C" fn(Opaque) -> c_int
-        ),
-        profile_type: symbol!(
-            "heif_image_handle_get_color_profile_type",
-            unsafe extern "C" fn(Opaque) -> c_int
-        ),
-        raw_profile_size: symbol!(
-            "heif_image_handle_get_raw_color_profile_size",
-            unsafe extern "C" fn(Opaque) -> usize
-        ),
-        raw_profile: symbol!(
-            "heif_image_handle_get_raw_color_profile",
-            unsafe extern "C" fn(Opaque, *mut c_void) -> HeifError
-        ),
-        nclx_profile: symbol!(
-            "heif_image_handle_get_nclx_color_profile",
-            unsafe extern "C" fn(Opaque, *mut *mut Nclx) -> HeifError
-        ),
-        nclx_free: symbol!(
-            "heif_nclx_color_profile_free",
-            unsafe extern "C" fn(*mut Nclx)
-        ),
-        decode: symbol!(
-            "heif_decode_image",
-            unsafe extern "C" fn(Opaque, *mut Opaque, c_int, c_int, *const c_void) -> HeifError
-        ),
-        image_width: symbol!(
-            "heif_image_get_width",
-            unsafe extern "C" fn(Opaque, c_int) -> c_int
-        ),
-        image_height: symbol!(
-            "heif_image_get_height",
-            unsafe extern "C" fn(Opaque, c_int) -> c_int
-        ),
-        plane: symbol!(
-            "heif_image_get_plane_readonly",
-            unsafe extern "C" fn(Opaque, c_int, *mut c_int) -> *const u8
-        ),
-        image_release: symbol!("heif_image_release", unsafe extern "C" fn(Opaque)),
-        handle_release: symbol!("heif_image_handle_release", unsafe extern "C" fn(Opaque)),
-        thumbnail_count: symbol!(
-            "heif_image_handle_get_number_of_thumbnails",
-            unsafe extern "C" fn(Opaque) -> c_int
-        ),
-        thumbnail_ids: symbol!(
-            "heif_image_handle_get_list_of_thumbnail_IDs",
-            unsafe extern "C" fn(Opaque, *mut u32, c_int) -> c_int
-        ),
-        thumbnail: symbol!(
-            "heif_image_handle_get_thumbnail",
-            unsafe extern "C" fn(Opaque, u32, *mut Opaque) -> HeifError
-        ),
+        version: symbol!("heif_get_version"),
+        context_alloc: symbol!("heif_context_alloc"),
+        context_free: symbol!("heif_context_free"),
+        set_maximum_size: symbol!("heif_context_set_maximum_image_size_limit"),
+        read_from_memory: symbol!("heif_context_read_from_memory_without_copy"),
+        primary_image: symbol!("heif_context_get_primary_image_handle"),
+        handle_width: symbol!("heif_image_handle_get_width"),
+        handle_height: symbol!("heif_image_handle_get_height"),
+        premultiplied: symbol!("heif_image_handle_is_premultiplied_alpha"),
+        profile_type: symbol!("heif_image_handle_get_color_profile_type"),
+        raw_profile_size: symbol!("heif_image_handle_get_raw_color_profile_size"),
+        raw_profile: symbol!("heif_image_handle_get_raw_color_profile"),
+        nclx_profile: symbol!("heif_image_handle_get_nclx_color_profile"),
+        nclx_free: symbol!("heif_nclx_color_profile_free"),
+        decode: symbol!("heif_decode_image"),
+        image_width: symbol!("heif_image_get_width"),
+        image_height: symbol!("heif_image_get_height"),
+        plane: symbol!("heif_image_get_plane_readonly"),
+        image_release: symbol!("heif_image_release"),
+        handle_release: symbol!("heif_image_handle_release"),
+        thumbnail_count: symbol!("heif_image_handle_get_number_of_thumbnails"),
+        thumbnail_ids: symbol!("heif_image_handle_get_list_of_thumbnail_IDs"),
+        thumbnail: symbol!("heif_image_handle_get_thumbnail"),
         plugin_failed: false,
     };
     // SAFETY: heif_init takes null for its default parameters; it loads the codec plugins
@@ -341,7 +289,7 @@ pub(crate) fn decode(file: File, max_bytes: u64, side: u32) -> Result<Image, Dec
             nsxiv_ng_decode::unpremultiply(&mut rgba);
         }
         match color {
-            Color::Icc(icc) => nsxiv_ng_decode::icc_to_srgb(&mut rgba, width, &icc),
+            Color::Icc(icc) => nsxiv_ng_decode::to_srgb(&mut rgba, width, &icc),
             Color::Cicp(primaries, transfer) => {
                 nsxiv_ng_decode::cicp_to_srgb(&mut rgba, width, primaries, transfer)
             }

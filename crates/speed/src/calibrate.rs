@@ -3,7 +3,7 @@
 use std::process::Command;
 
 use crate::Flags;
-use crate::stats::{Case, summary};
+use crate::stats::{Case, HEADER};
 use crate::x::{Display, Res};
 
 /// What the client holds, itself and in its child.
@@ -39,7 +39,7 @@ pub fn run(flags: &Flags) -> Res<bool> {
     let [short, long, two] = delays(flags.settle, flags.limit, flags.tolerance)?;
     let display = Display::open()?;
     let exe = std::env::current_exe()?;
-    println!("case\tset_ms\tsamples\tnone\tmedian_ms\tp90_ms\tworst_ms\tpeak_mib\tlate\tresult");
+    println!("{HEADER}\tset_ms\tresult");
     let mut pass = true;
     // past one settle time and within two, where the wait after a frame sees it
     let late_step = (flags.settle * 1.5).round();
@@ -80,29 +80,18 @@ pub fn run(flags: &Flags) -> Res<bool> {
         let held = (MIB + CHILD_MIB) as f64;
         let counted = case.peak_mib >= held && case.peak_mib <= held + MEMORY_SLACK_MIB;
         pass &= drew && counted;
-        let s = summary(&case.frames);
-        let ms = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
-        println!(
-            "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}",
-            if key == "x" {
-                "-".to_string()
-            } else {
-                set.to_string()
-            },
-            case.frames.len(),
-            case.none,
-            ms(s.as_ref().map(|s| s.median)),
-            ms(s.as_ref().map(|s| s.p90)),
-            ms(s.as_ref().map(|s| s.worst)),
-            case.peak_mib,
-            case.late,
-            match (drew, counted) {
-                (true, true) => "ok",
-                (false, true) => "off in time",
-                (true, false) => "off in memory",
-                (false, false) => "off in time and memory",
-            }
-        );
+        let set = if key == "x" {
+            "-".to_string()
+        } else {
+            set.to_string()
+        };
+        let result = match (drew, counted) {
+            (true, true) => "ok",
+            (false, true) => "off in time",
+            (true, false) => "off in memory",
+            (false, false) => "off in time and memory",
+        };
+        println!("{}\t{set}\t{result}", case.row());
     }
     Ok(pass)
 }

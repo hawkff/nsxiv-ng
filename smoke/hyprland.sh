@@ -20,33 +20,10 @@ pics=$(mktemp -d)
 runtime=$(mktemp -d /tmp/h.XXXXXX)
 hypr=
 pid=
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
-# waits $2 seconds at most for process $1 to end; its exit status goes in $status
-ended() {
-    for _ in $(seq $(($2 * 10))); do
-        if ! running "$1"; then
-            status=0
-            wait "$1" || status=$?
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
+. "$(dirname "$0")/lib/run.sh"
 # this run's own processes, the viewer then Hyprland, so the display is free for the next run,
 # then its folders, go on every way out: TERM, then KILL after a grace
-stop() {
-    for process in $pid $hypr; do
-        kill -TERM "$process" 2>/dev/null || true
-        ended "$process" 4 || { kill -KILL "$process" 2>/dev/null; wait "$process" 2>/dev/null; } || true
-    done
-    rm -rf "$pics" "$runtime"
-}
-trap stop EXIT
+trap 'finish $pid $hypr; rm -rf "$pics" "$runtime"' EXIT
 trap 'exit 1' HUP INT TERM
 fail() {
     echo "hyprland: $1" >&2
@@ -63,10 +40,7 @@ magick -size 1200x700 gradient:red-blue "$pics/2-large.png"
 # so Hyprland, as root, opens the display itself
 export HOME="$pics/home" XDG_RUNTIME_DIR="$runtime" XDG_CURRENT_DESKTOP=Hyprland
 export XDG_CONFIG_HOME="$pics/config" XDG_CACHE_HOME="$pics/cache" LIBSEAT_BACKEND=noop
-# the status bar shown from the start, which the checks here read, as the config's show_bar
-# asks; the viewer starts it hidden otherwise
-mkdir -p "$XDG_CONFIG_HOME/nsxiv-ng"
-echo 'show_bar = true' >"$XDG_CONFIG_HOME/nsxiv-ng/config.toml"
+show_bar
 mkdir -p "$HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE

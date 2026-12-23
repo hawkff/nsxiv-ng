@@ -82,6 +82,7 @@ pub(crate) fn preview(
     let mut search = Search {
         file: Bounded { reader, len },
         visited: HashSet::new(),
+        boxes_left: MAX_BOXES,
         found: Vec::new(),
         orientation: None,
     };
@@ -99,7 +100,11 @@ pub(crate) fn preview(
     // the JPEGs that are baseline or progressive, with their sizes; a lossless one is raw data
     let mut previews: Vec<((u32, u32), u64, u64)> = found
         .into_iter()
-        .filter_map(|(at, length)| Some((jpeg_size(&mut file, at, length)?, at, length)))
+        .filter_map(|(at, length)| {
+            // one that runs past the file's end shows what is there, as a JPEG cut short does
+            let length = length.min(len.saturating_sub(at));
+            Some((jpeg_size(&mut file, at, length)?, at, length))
+        })
         .collect();
     previews.sort_by_key(|&((w, h), _, length)| (u64::from(w) * u64::from(h), length));
     let Some(&(largest, ..)) = previews.last() else {
@@ -169,7 +174,7 @@ impl<R: Read + Seek> Bounded<'_, R> {
 /// Directories at most, over all the file's TIFF structures, and how deep they nest.
 const MAX_DIRECTORIES: usize = 64;
 const MAX_DEPTH: usize = 6;
-/// Entries a directory may have, and boxes a CR3 level, far past what cameras write.
+/// Entries a directory may have, and boxes read in a CR3, far past what cameras write.
 const MAX_ENTRIES: u64 = 1000;
 const MAX_BOXES: usize = 256;
 /// Markers read in a JPEG before its frame header, and the most sub-directories an entry lists.
@@ -230,8 +235,10 @@ struct Entry {
 
 struct Search<'a, R> {
     file: Bounded<'a, R>,
-    /// The directories and boxes read, by their place in the file.
+    /// The directories read, by their place in the file.
     visited: HashSet<u64>,
+    /// The boxes that may still be read, over all levels.
+    boxes_left: usize,
     /// Where a JPEG may lie, and how long it is.
     found: Vec<(u64, u64)>,
     orientation: Option<u32>,
@@ -441,7 +448,8 @@ impl<R: Read + Seek> Search<'_, R> {
             return;
         }
         let mut at = from;
-        for _ in 0..MAX_BOXES {
+        while self.boxes_left > 0 {
+            self.boxes_left -= 1;
             let Some(head) = self.file.bytes(at, 8).filter(|_| at + 8 <= to) else {
                 return;
             };
@@ -529,7 +537,7 @@ fn number(tiff: Tiff, entries: &[Entry], tag: u16) -> Option<u32> {
 /// The width and height of the JPEG `length` bytes at `at`, when it is one whose frame is
 /// baseline or progressive; None for anything else, as the lossless JPEG of raw data.
 fn jpeg_size<R: Read + Seek>(file: &mut Bounded<R>, at: u64, length: u64) -> Option<(u32, u32)> {
-    let end = at.checked_add(length)?.min(file.len);
+    let end = at.checked_add(length)?;
     // Epson's R-D1 stores its preview with the first byte EE, which ExifTool also mends
     if !matches!(file.bytes(at, 2)?[..], [0xff | 0xee, 0xd8]) {
         return None;
@@ -609,11 +617,36 @@ mod tests {
                 len,
             },
             visited: HashSet::new(),
+            boxes_left: MAX_BOXES,
             found: Vec::new(),
             orientation: None,
         };
         search.tiff_file();
         assert_eq!(search.found.len(), MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn the_boxes_read_are_bounded_over_all_levels() {
+        // 64 boxes of 64 empty ones each, then a preview, past the most that are read
+        let boxed = |kind: &[u8; 4], data: &[u8]| {
+            [&(8 + data.len() as u32).to_be_bytes()[..], kind, data].concat()
+        };
+        let mut file = boxed(b"moov", &boxed(b"free", &[]).repeat(64)).repeat(64);
+        file.extend(boxed(b"THMB", &[0xff, 0xd8, 0xff]));
+        let len = file.len() as u64;
+        let mut cursor = std::io::Cursor::new(file);
+        let mut search = Search {
+            file: Bounded {
+                reader: &mut cursor,
+                len,
+            },
+            visited: HashSet::new(),
+            boxes_left: MAX_BOXES,
+            found: Vec::new(),
+            orientation: None,
+        };
+        search.boxes(0, len, 0);
+        assert!(search.found.is_empty());
     }
 
     #[test]

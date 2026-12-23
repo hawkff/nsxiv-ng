@@ -411,16 +411,6 @@ fn next(shared: &Shared) -> Option<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    fn image() -> Image {
-        Image {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-            may_animate: false,
-        }
-    }
 
     // thumbnails with no workers, so the queue stays as asked, keeping `budget` bytes
     fn idle(budget: usize) -> Thumbs {
@@ -434,11 +424,7 @@ mod tests {
     }
 
     fn made(thumbs: &Thumbs, path: &str) -> Made {
-        Made {
-            path: path.into(),
-            generation: thumbs.generation(Path::new(path)),
-            image: Some(image()),
-        }
+        thumbs.made_now(Path::new(path))
     }
 
     #[test]
@@ -487,13 +473,9 @@ mod tests {
     // A worker's turn: every job queued made, counted by file, with `view` in view.
     fn work(thumbs: &mut Thumbs, view: &[&Path], count: &mut HashMap<PathBuf, usize>) {
         let jobs: Vec<Job> = thumbs.shared.queue.lock().unwrap().jobs.drain(..).collect();
-        for Job { path, generation } in jobs {
-            *count.entry(path.clone()).or_default() += 1;
-            let done = Made {
-                path,
-                generation,
-                image: Some(image()),
-            };
+        for Job { path, .. } in jobs {
+            let done = thumbs.made_now(&path);
+            *count.entry(path).or_default() += 1;
             let visible = || view.iter().copied().collect();
             assert!(thumbs.made(done, visible), "every one asked for lands");
         }

@@ -162,11 +162,7 @@ impl Edit {
         source: PathBuf,
         families: Vec<String>,
     ) -> Result<Edit, EditError> {
-        let (width, height) = if turn.rotation % 180 == 90 {
-            (image.height, image.width)
-        } else {
-            (image.width, image.height)
-        };
+        let (width, height) = image.turned(turn);
         // a size whose bytes overflow is too large whatever the cap
         let pixels = u64::from(width).checked_mul(u64::from(height));
         let line = LINE * u64::from(width.max(height));
@@ -228,18 +224,6 @@ impl Edit {
             asked: Vec::new(),
             drawn: Drawn::default(),
         })
-    }
-
-    pub fn annotations(&self) -> &[Annotation] {
-        &self.annotations
-    }
-
-    pub fn selection(&self) -> Option<u64> {
-        self.selection
-    }
-
-    pub fn tool(&self) -> Tool {
-        self.tool
     }
 
     /// The base as straight RGBA, for a recognition that reads it.
@@ -520,19 +504,18 @@ impl Edit {
             }
             return Some(vec![Response::Redraw]);
         }
-        let tool = |tool| Some(tool);
         let chosen = match key.key.as_str() {
-            "v" => tool(Tool::Select),
-            "a" => tool(Tool::Arrow),
-            "r" => tool(Tool::Rect),
-            "e" => tool(Tool::Ellipse),
-            "t" => tool(Tool::Text),
-            "p" => tool(Tool::Pencil),
-            "m" => tool(Tool::Marker),
-            "n" => tool(Tool::Badge),
-            "s" => tool(Tool::Stamp),
-            "c" => tool(Tool::Censor),
-            "h" => tool(Tool::Spotlight),
+            "v" => Some(Tool::Select),
+            "a" => Some(Tool::Arrow),
+            "r" => Some(Tool::Rect),
+            "e" => Some(Tool::Ellipse),
+            "t" => Some(Tool::Text),
+            "p" => Some(Tool::Pencil),
+            "m" => Some(Tool::Marker),
+            "n" => Some(Tool::Badge),
+            "s" => Some(Tool::Stamp),
+            "c" => Some(Tool::Censor),
+            "h" => Some(Tool::Spotlight),
             _ => None,
         };
         if let Some(chosen) = chosen {
@@ -673,7 +656,7 @@ impl Edit {
             return Vec::new();
         };
         let (_, asked) = self.asked.remove(i);
-        let (message, out) = match (asked, answer) {
+        let (message, mut out) = match (asked, answer) {
             (_, Recognition::Unavailable) => (
                 "this system recognizes nothing in images".to_owned(),
                 vec![Response::Beep],
@@ -716,7 +699,6 @@ impl Edit {
             _ => return vec![Response::Beep],
         };
         self.flash(message);
-        let mut out = out;
         out.push(Response::Redraw);
         out
     }
@@ -954,7 +936,7 @@ mod tests {
             height: 150.0,
         });
         stroke(&mut edit, &mut text, &[p(55.0, 5.0), p(100.0, 40.0)]);
-        let a = &edit.annotations()[0];
+        let a = &edit.annotations[0];
         assert_eq!((a.start, a.end), (wide[0], wide[1]));
         // twice the size: shown at 100%, in the middle
         edit.resize(Size {
@@ -962,7 +944,7 @@ mod tests {
             height: 600.0,
         });
         stroke(&mut edit, &mut text, &[p(210.0, 160.0), p(300.0, 230.0)]);
-        let a = &edit.annotations()[1];
+        let a = &edit.annotations[1];
         assert_eq!((a.start, a.end), (wide[0], wide[1]));
     }
 
@@ -985,8 +967,8 @@ mod tests {
             let mut edit = edit();
             key(&mut edit, name);
             let out = stroke(&mut edit, &mut text, &path);
-            assert_eq!(edit.annotations().len(), 1, "{name}");
-            let a = &edit.annotations()[0];
+            assert_eq!(edit.annotations.len(), 1, "{name}");
+            let a = &edit.annotations[0];
             // a path keeps its points, and its end where it began
             let (end, points) = if matches!(tool, Tool::Pencil | Tool::Marker) {
                 (path[0], path.to_vec())
@@ -1014,13 +996,13 @@ mod tests {
             stroke(&mut edit, &mut text, &[p(10.0, 10.0), p(12.0, 12.0)]);
             let drawn = matches!(name, "p" | "m");
             assert_eq!(
-                edit.annotations().len(),
+                edit.annotations.len(),
                 usize::from(drawn),
                 "{name}: 2.8 pixels"
             );
             stroke(&mut edit, &mut text, &[p(10.0, 10.0)]);
             assert_eq!(
-                edit.annotations().len(),
+                edit.annotations.len(),
                 usize::from(drawn),
                 "{name}: a click"
             );
@@ -1029,7 +1011,7 @@ mod tests {
             let mut edit = edit();
             key(&mut edit, name);
             stroke(&mut edit, &mut text, &[p(10.0, 10.0)]);
-            assert_eq!(edit.annotations().len(), 1, "{name}");
+            assert_eq!(edit.annotations.len(), 1, "{name}");
         }
     }
 
@@ -1038,11 +1020,11 @@ mod tests {
         let (mut edit, mut text) = (edit(), text());
         key(&mut edit, "r");
         stroke(&mut edit, &mut text, &[p(10.0, 10.0), p(500.0, -20.0)]);
-        assert_eq!(edit.annotations()[0].end, p(400.0, 0.0));
+        assert_eq!(edit.annotations[0].end, p(400.0, 0.0));
         // a path's points are where the pointer went
         key(&mut edit, "p");
         stroke(&mut edit, &mut text, &[p(10.0, 10.0), p(500.0, -20.0)]);
-        assert_eq!(edit.annotations()[1].points[1], p(500.0, -20.0));
+        assert_eq!(edit.annotations[1].points[1], p(500.0, -20.0));
     }
 
     #[test]
@@ -1056,7 +1038,7 @@ mod tests {
         edit.space(false);
         edit.drag(p(80.0, 80.0));
         edit.release(p(80.0, 80.0));
-        let a = &edit.annotations()[0];
+        let a = &edit.annotations[0];
         assert_eq!((a.start, a.end), (p(20.0, 30.0), p(80.0, 80.0)));
         // not a path, which goes on through
         key(&mut edit, "p");
@@ -1064,7 +1046,7 @@ mod tests {
         edit.space(true);
         edit.drag(p(60.0, 70.0));
         edit.release(p(60.0, 70.0));
-        assert_eq!(edit.annotations()[1].points, [p(10.0, 10.0), p(60.0, 70.0)]);
+        assert_eq!(edit.annotations[1].points, [p(10.0, 10.0), p(60.0, 70.0)]);
     }
 
     #[test]
@@ -1075,11 +1057,11 @@ mod tests {
         key(&mut edit, "v");
         // the stroke, inside the hollow's edge
         stroke(&mut edit, &mut text, &[p(12.0, 40.0), p(22.0, 50.0)]);
-        let id = edit.annotations()[0].id;
-        assert_eq!(edit.selection(), Some(id));
+        let id = edit.annotations[0].id;
+        assert_eq!(edit.selection, Some(id));
         assert!(left(&edit).contains("| sel |"), "{}", left(&edit));
         let rect = |edit: &Edit| {
-            let r = edit.annotations()[0].rect();
+            let r = edit.annotations[0].rect();
             (r.x, r.y, r.max_x(), r.max_y())
         };
         assert_eq!(rect(&edit), (20.0, 20.0, 110.0, 90.0));
@@ -1094,11 +1076,11 @@ mod tests {
             let to = p(out(from.x, 60.0), out(from.y, 50.0));
             stroke(&mut edit, &mut text, &[from, to]);
             assert_eq!(rect(&edit), expected, "handle {handle}");
-            assert_eq!(edit.selection(), Some(id));
+            assert_eq!(edit.selection, Some(id));
         }
         // a click on nothing lets go
         stroke(&mut edit, &mut text, &[p(300.0, 250.0)]);
-        assert_eq!(edit.selection(), None);
+        assert_eq!(edit.selection, None);
     }
 
     #[test]
@@ -1110,7 +1092,7 @@ mod tests {
         key(&mut edit, "v");
         assert_eq!(edit.drawing, None);
         assert_eq!(edit.release(p(100.0, 80.0)), []);
-        assert!(edit.annotations().is_empty());
+        assert!(edit.annotations.is_empty());
         // a selection taken, then another tool: the drag that follows moves nothing
         key(&mut edit, "r");
         stroke(&mut edit, &mut text, &[p(10.0, 10.0), p(100.0, 80.0)]);
@@ -1119,7 +1101,7 @@ mod tests {
         key(&mut edit, "a");
         key(&mut edit, "v");
         edit.drag(p(52.0, 80.0));
-        assert_eq!(edit.annotations()[0].start, p(10.0, 10.0));
+        assert_eq!(edit.annotations[0].start, p(10.0, 10.0));
     }
 
     #[test]
@@ -1132,7 +1114,7 @@ mod tests {
         key(&mut edit, "5");
         edit.drag(p(22.0, 50.0));
         edit.release(p(22.0, 50.0));
-        let a = &edit.annotations()[0];
+        let a = &edit.annotations[0];
         assert_eq!((a.start, a.color), (p(20.0, 20.0), PALETTE[4].1));
     }
 
@@ -1146,8 +1128,8 @@ mod tests {
         edit.press(p(45.0, 90.0), 2, &mut text);
         edit.release(p(45.0, 90.0));
         edit.text_entered(String::new());
-        assert!(edit.annotations().is_empty());
-        assert_eq!(edit.selection(), None);
+        assert!(edit.annotations.is_empty());
+        assert_eq!(edit.selection, None);
         assert_eq!(left(&edit), "EDIT [select] | w4 | red | 0 items");
         assert_eq!(key(&mut edit, "Escape"), [Response::Leave { save: false }]);
     }
@@ -1178,14 +1160,14 @@ mod tests {
         edit.drag(p(100.0, 80.0));
         assert_eq!(edit.drag(p(f64::INFINITY, 0.0)), []);
         edit.release(nan);
-        let a = &edit.annotations()[0];
+        let a = &edit.annotations[0];
         assert_eq!((a.start, a.end), (p(10.0, 10.0), p(100.0, 80.0)));
         // a selection dragged to nowhere stays where it was
         key(&mut edit, "v");
         edit.press(p(12.0, 40.0), 1, &mut text);
         edit.drag(nan);
         edit.release(nan);
-        let a = &edit.annotations()[0];
+        let a = &edit.annotations[0];
         assert_eq!((a.start, a.end), (p(10.0, 10.0), p(100.0, 80.0)));
         // and to a finite point over a view of almost nothing, which lands at infinity
         edit.press(p(12.0, 40.0), 1, &mut text);
@@ -1195,7 +1177,7 @@ mod tests {
         });
         edit.drag(p(50.0, 50.0));
         edit.release(p(50.0, 50.0));
-        let a = &edit.annotations()[0];
+        let a = &edit.annotations[0];
         assert_eq!((a.start, a.end), (p(10.0, 10.0), p(100.0, 80.0)));
         // the view stays: half the size, so (50, 50) is the image's (100, 100)
         edit.resize(Size {
@@ -1208,7 +1190,7 @@ mod tests {
         });
         key(&mut edit, "a");
         stroke(&mut edit, &mut text, &[p(50.0, 50.0), p(150.0, 50.0)]);
-        assert_eq!(edit.annotations()[1].start, p(100.0, 100.0));
+        assert_eq!(edit.annotations[1].start, p(100.0, 100.0));
     }
 
     #[test]
@@ -1219,7 +1201,7 @@ mod tests {
             stroke(&mut edit, &mut text, &[p(x, 50.0)]);
         }
         let numbers = |edit: &Edit| {
-            edit.annotations()
+            edit.annotations
                 .iter()
                 .map(|a| a.number)
                 .collect::<Vec<_>>()
@@ -1251,7 +1233,7 @@ mod tests {
             stroke(&mut edit, &mut text, &[p(10.0, y), p(100.0, y)]);
         }
         let ys = |edit: &Edit| {
-            edit.annotations()
+            edit.annotations
                 .iter()
                 .map(|a| a.start.y)
                 .collect::<Vec<_>>()
@@ -1267,7 +1249,7 @@ mod tests {
         for _ in 0..5 {
             key(&mut edit, "u");
         }
-        assert!(edit.annotations().is_empty());
+        assert!(edit.annotations.is_empty());
     }
 
     #[test]
@@ -1323,7 +1305,7 @@ mod tests {
             key(edit, "t");
             stroke(edit, text, &[p(10.0, 50.0)]);
             edit.text_entered("x".to_owned());
-            edit.annotations().last().unwrap().font_size
+            edit.annotations.last().unwrap().font_size
         };
         key(&mut edit, "}");
         assert_eq!(font_size(&mut edit, &mut text), 32.0);
@@ -1339,14 +1321,14 @@ mod tests {
         key(&mut edit, "v");
         stroke(&mut edit, &mut text, &[p(10.0, 50.0)]);
         key(&mut edit, "5");
-        assert_eq!(edit.annotations()[2].color, PALETTE[4].1);
+        assert_eq!(edit.annotations[2].color, PALETTE[4].1);
         assert!(left(&edit).ends_with("| blue | sel | 3 items"));
         // BackSpace and Delete delete it as D does
         for name in ["BackSpace", "Delete"] {
             stroke(&mut edit, &mut text, &[p(10.0, 50.0)]);
             key(&mut edit, name);
         }
-        assert_eq!(edit.annotations().len(), 1);
+        assert_eq!(edit.annotations.len(), 1);
         // a key that is no edit key does nothing, and one with Control is not the edit's
         assert_eq!(key(&mut edit, "y"), []);
         assert_eq!(ctrl(&mut edit, "q"), None);
@@ -1364,7 +1346,7 @@ mod tests {
         key(&mut edit, "v");
         stroke(&mut edit, &mut text, &[p(50.0, 10.0)]);
         assert_eq!(key(&mut edit, "Escape"), [Response::Redraw]);
-        assert_eq!(edit.selection(), None);
+        assert_eq!(edit.selection, None);
         assert_eq!(key(&mut edit, "Escape"), leave(false));
         assert_eq!(
             ctrl(&mut edit, "c"),
@@ -1434,12 +1416,12 @@ mod tests {
         assert_eq!(out, [Response::Redraw, Response::Redraw, field]);
         // the field has the keys meanwhile
         assert_eq!(key(&mut edit, "r"), []);
-        assert_eq!(edit.tool(), Tool::Text);
+        assert_eq!(edit.tool, Tool::Text);
         assert_eq!(edit.text_entered(String::new()), [Response::Redraw]);
-        assert!(edit.annotations().is_empty());
+        assert!(edit.annotations.is_empty());
         stroke(&mut edit, &mut text, &[p(40.0, 100.0)]);
         edit.text_entered("Hi\nthere".to_owned());
-        assert_eq!(edit.annotations()[0].text, "Hi\nthere");
+        assert_eq!(edit.annotations[0].text, "Hi\nthere");
         // a double click on it opens it again
         key(&mut edit, "v");
         let out = edit.press(p(45.0, 90.0), 2, &mut text);
@@ -1449,7 +1431,7 @@ mod tests {
         assert_eq!(words, "Hi\nthere");
         edit.release(p(45.0, 90.0));
         edit.text_entered("Hi".to_owned());
-        assert_eq!(edit.annotations()[0].text, "Hi");
+        assert_eq!(edit.annotations[0].text, "Hi");
     }
 
     #[test]
@@ -1506,7 +1488,7 @@ mod tests {
         }];
         edit.recognized(pii, Recognition::Text(String::new(), words));
         assert_eq!(left(&edit), "censored 1 PII region(s)");
-        assert_eq!(edit.annotations().len(), 2, "a face and an address");
+        assert_eq!(edit.annotations.len(), 2, "a face and an address");
         // nothing found beeps
         let ocr = job(key(&mut edit, "o"));
         let nothing = Recognition::Text(String::new(), Vec::new());
@@ -1535,7 +1517,7 @@ mod tests {
         let faces = job(key(&mut edit, "F"));
         edit.recognized(faces, Recognition::Faces(vec![rect(1.0), rect(50.0)]));
         assert_eq!(left(&edit), "censored 2 face(s)");
-        let a = &edit.annotations()[1];
+        let a = &edit.annotations[1];
         assert_eq!((a.tool, a.censor), (Tool::Censor, CensorMode::Blur));
         assert_eq!((a.start, a.end), (p(50.0, 10.0), p(70.0, 40.0)));
         let words = vec![
@@ -1553,9 +1535,9 @@ mod tests {
         let pii = job(key(&mut edit, "P"));
         edit.recognized(pii, Recognition::Text(String::new(), words));
         assert_eq!(left(&edit), "censored 1 PII region(s)");
-        assert_eq!(edit.annotations()[2].start, p(197.0, 7.0));
+        assert_eq!(edit.annotations[2].start, p(197.0, 7.0));
         key(&mut edit, "u");
-        assert_eq!(edit.annotations().len(), 2, "one undo step a region");
+        assert_eq!(edit.annotations.len(), 2, "one undo step a region");
         // words with nothing personal in them beep, and censor nothing
         let words = vec![Word {
             text: "mail".to_owned(),
@@ -1564,7 +1546,7 @@ mod tests {
         }];
         let pii = job(key(&mut edit, "P"));
         let beep = edit.recognized(pii, Recognition::Text(String::new(), words));
-        assert_eq!((beep, edit.annotations().len()), (vec![Response::Beep], 2));
+        assert_eq!((beep, edit.annotations.len()), (vec![Response::Beep], 2));
     }
 
     #[test]

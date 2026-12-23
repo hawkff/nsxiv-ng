@@ -61,13 +61,7 @@ fn dejavu() -> Database {
 fn text(family: &str) -> Text {
     let mut database = dejavu();
     database.set_monospace_family("Courier New");
-    Text {
-        family: family.to_owned(),
-        size: 13.0,
-        loading: None,
-        fonts: Fonts::new(database, family),
-        map: None,
-    }
+    Text::with_database(family, 13.0, database)
 }
 
 fn family(text: &Text, face: usize) -> String {
@@ -323,13 +317,7 @@ fn a_monospaced_face_that_draws_no_letter_is_not_taken_for_the_bars_monospace() 
     }
     assert!(database.faces().next().unwrap().monospaced);
     database.set_monospace_family("Courier New");
-    let text = Text {
-        family: "monospace".to_owned(),
-        size: 13.0,
-        loading: None,
-        fonts: Fonts::new(database, "monospace"),
-        map: None,
-    };
+    let text = Text::with_database("monospace", 13.0, database);
     assert_eq!(family(&text, 0), "DejaVu Sans Mono");
 }
 

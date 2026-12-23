@@ -258,6 +258,11 @@ struct Window {
     kept: Option<Kept>,
     /// A frame waits for the compositor to give a buffer back.
     waiting: bool,
+    /// Pointer events are being handled, whose redraws wait for the end of their batch, as only
+    /// the last frame of a batch shows.
+    pointing: bool,
+    /// The redraw due once the batch is handled, true for the bar alone.
+    redraw_due: Option<bool>,
     /// The last buffer asked for could not be made, which was said once.
     failed: bool,
     title: String,
@@ -354,7 +359,13 @@ impl Window {
         driver::insert(handle, source, move |_, queue, driver| {
             match broken.backend().last_error() {
                 Some(error) => Err(DispatchError::Backend(error)),
-                None => queue.dispatch_pending(driver),
+                None => {
+                    let dispatched = queue.dispatch_pending(driver);
+                    if let Some(bar_only) = driver.frontend().redraw_due.take() {
+                        driver.event(|_| vec![Request::Redraw { bar_only }]);
+                    }
+                    dispatched
+                }
             }
         })?;
         // sessions spell these differently: Wayfire, wayfire, ubuntu:GNOME
@@ -422,6 +433,8 @@ impl Window {
             buffers: Vec::new(),
             kept: None,
             waiting: false,
+            pointing: false,
+            redraw_due: None,
             failed: false,
             title: String::new(),
             seat: None,
@@ -837,15 +850,8 @@ impl Window {
                 let Some(at) = self.buffers.iter().position(|b| b.buffer == last) else {
                     return false;
                 };
-                let (from, to) = match at < index {
-                    true => {
-                        let (left, right) = self.buffers.split_at_mut(index);
-                        (&mut left[at], &mut right[0])
-                    }
-                    false => {
-                        let (left, right) = self.buffers.split_at_mut(at);
-                        (&mut right[0], &mut left[index])
-                    }
+                let Ok([from, to]) = self.buffers.get_disjoint_mut([at, index]) else {
+                    return false;
                 };
                 let (Some(from), Some(to)) = (from.pixels(), to.pixels()) else {
                     return false;
@@ -908,8 +914,7 @@ impl Window {
             Err(e) => {
                 // once for a streak of failures, not for every frame
                 if !self.failed {
-                    let line = format!("cannot make a buffer for the window: {e}");
-                    eprintln!("{APP_NAME}: {}", crate::printable(&line));
+                    crate::say(&format!("cannot make a buffer for the window: {e}"));
                     self.failed = true;
                 }
                 self.waiting = waits(self.buffers.len());
@@ -961,13 +966,13 @@ impl Window {
     /// pressed last; it takes the place of the copy before.
     fn copy(&mut self, data: Vec<u8>, types: &[&str]) {
         let (Some(manager), Some(device)) = (&self.data_devices, &self.data_device) else {
-            eprintln!("{APP_NAME}: cannot copy: the compositor gives the window no clipboard");
+            crate::say("cannot copy: the compositor gives the window no clipboard");
             return;
         };
         // the compositor takes a selection only with the serial of an input the window has the
         // focus for, as a copy that waited for the fonts may no longer have
         let Some(serial) = self.serial else {
-            eprintln!("{APP_NAME}: cannot take the clipboard without the keyboard's focus");
+            crate::say("cannot take the clipboard without the keyboard's focus");
             return;
         };
         let source = manager.create_copy_paste_source(&self.qh, types.iter().copied());
@@ -1005,6 +1010,9 @@ impl Frontend for Window {
             }
         }
         match request {
+            Request::Redraw { bar_only } if self.pointing => {
+                self.redraw_due = Some(self.redraw_due.unwrap_or(true) && bar_only);
+            }
             Request::Redraw { bar_only } => {
                 if !(bar_only && self.draw_bar(session)) {
                     self.draw(session);
@@ -1258,8 +1266,7 @@ fn typed(utf8: Option<&str>) -> Option<String> {
 /// modifier alone, which ends none, as C-x C-a may press Control again.
 fn keystroke(keysym: Keysym, ctrl: bool) -> Option<Option<Keystroke>> {
     match keysyms::key_name(keysym) {
-        Some(name) if ctrl => Some(Some(Keystroke::ctrl(&name))),
-        Some(name) => Some(Some(Keystroke::new(&name))),
+        Some(key) => Some(Some(Keystroke { key, ctrl })),
         None if keysym.is_modifier_key() => None,
         None => Some(None),
     }
@@ -1455,8 +1462,9 @@ impl Dispatch2<wl_buffer::WlBuffer, Driver<Window>> for Released {
         if let Some(released) = window.buffers.iter_mut().find(|b| &b.buffer == buffer) {
             released.busy = false;
         }
+        // once the batch is handled, as pointer events after this one may move the frame
         if std::mem::take(&mut window.waiting) {
-            driver.redraw();
+            window.redraw_due = Some(false);
         }
     }
 }
@@ -1634,6 +1642,11 @@ impl WindowHandler for Driver<Window> {
         window.titled = window.csd && !configure.is_fullscreen();
         let refit = window.csd != csd;
         let rows_changed = window.title_rows() != rows;
+        let titled = window.titled;
+        self.event(|session| {
+            session.set_titled(titled);
+            Vec::new()
+        });
         let hug = shown(self);
         let changed = self.frontend().configure(&configure, hug, refit);
         // no resize cursor once the window is fullscreen or tiled
@@ -1646,6 +1659,9 @@ impl WindowHandler for Driver<Window> {
             let window = self.frontend();
             if window.attached == Some(window.sizing.size) {
                 window.window.commit();
+            } else if window.attached.is_none() {
+                // a title bar taken back may leave the first frame final with nothing to wait for
+                self.redraw();
             }
         }
     }
@@ -1994,6 +2010,7 @@ impl PointerHandler for Driver<Window> {
             BTN_RIGHT => Some(Button::Right),
             _ => None,
         };
+        self.frontend().pointing = true;
         let mut axes = Axes::default();
         for event in events {
             // surface-local logical units, y downward, as the session takes them
@@ -2059,6 +2076,7 @@ impl PointerHandler for Driver<Window> {
         if let Some(scroll) = input::scroll(axes, &mut self.frontend().wheel_rest, grid) {
             self.event(|session| session.scroll(scroll));
         }
+        self.frontend().pointing = false;
     }
 }
 

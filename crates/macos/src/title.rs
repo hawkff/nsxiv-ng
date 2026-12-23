@@ -139,9 +139,11 @@ impl TitleStrip {
     }
 
     /// The window went into fullscreen or out of it, which no move of the pointer tells: there
-    /// the system's bar is opaque and the strip invisible, and out of it both are invisible.
+    /// the system's bar is opaque and the strip hidden, and out of it both are invisible.
     pub(crate) fn fullscreen(&self, fullscreen: bool) {
         self.ivars().set(fullscreen);
+        // an invisible view still takes the presses over the frame below it, a hidden one does not
+        self.setHidden(fullscreen);
         self.fade(0.0);
     }
 

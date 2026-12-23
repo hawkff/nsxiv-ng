@@ -207,17 +207,9 @@ fn dot(canvas: &mut Canvas, center: (i64, i64), radius: i64, color: u32) {
             let distance =
                 ((column - center.0).pow(2) as f64 + (row - center.1).pow(2) as f64).sqrt();
             let cover = (radius as f64 + 0.5 - distance).clamp(0.0, 1.0);
-            let alpha = (cover * 255.0).round() as u32;
-            if alpha == 0 {
-                continue;
-            }
-            // the color's channels, alpha included, scaled to the part of the pixel covered
-            let faded = [0, 8, 16, 24]
-                .into_iter()
-                .map(|shift| ((((color >> shift) & 0xff) * alpha + 127) / 255) << shift)
-                .sum();
+            let cover = (cover * 255.0).round() as u8;
             let pixel = &mut pixels[(row * width + column) as usize];
-            *pixel = canvas::over(faded, *pixel);
+            *pixel = canvas::over(canvas::tint(color, cover), *pixel);
         }
     }
 }

@@ -1,7 +1,7 @@
 //! A key's name for the viewer, from what AppKit says of it.
 
 /// The virtual key code of Escape, which AppKit names by no special key.
-const ESCAPE: u16 = 53;
+pub(crate) const ESCAPE: u16 = 53;
 
 /// The name of the key with virtual code `code` that typed `characters` without modifiers but
 /// Shift, as the bindings take it: Escape, Return, the arrows and BackSpace by name,

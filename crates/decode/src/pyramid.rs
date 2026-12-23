@@ -17,7 +17,9 @@ pub struct Pyramid {
 impl Pyramid {
     /// Builds the levels below `image`, in [`crate::memory_needed`] bytes with it.
     pub(crate) fn new(image: Image) -> Pyramid {
-        let opaque = image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+        // a run at a time, with no way out inside it, which the compiler does many pixels at once
+        let mut runs = image.rgba.as_chunks::<4>().0.chunks(1024);
+        let opaque = runs.all(|run| run.iter().fold(255, |all, p| all & p[3]) == 255);
         let mut levels = vec![image];
         for (width, height) in smaller(levels[0].width, levels[0].height) {
             let level = half(&levels[levels.len() - 1], width, height, opaque);
@@ -68,11 +70,15 @@ fn half(above: &Image, width: u32, height: u32, opaque: bool) -> Image {
 // The mean of four pixels, rounded, each color weighted by its alpha, so a transparent
 // pixel lends none; opaque pixels need no weights.
 fn average(pixels: [[u8; 4]; 4], opaque: bool) -> [u8; 4] {
-    let sum = |channel: usize| pixels.iter().map(|p| u32::from(p[channel])).sum::<u32>();
     if opaque {
-        return [0, 1, 2, 3].map(|channel| ((sum(channel) + 2) / 4) as u8);
+        // two channels to a word, 16 bits each, which the compiler does several pixels at a time
+        let half = |shift: u32| {
+            let words = pixels.map(|p| (u32::from_ne_bytes(p) >> shift) & 0x00ff_00ff);
+            ((words.iter().sum::<u32>() + 0x0002_0002) >> 2) & 0x00ff_00ff
+        };
+        return (half(0) | half(8) << 8).to_ne_bytes();
     }
-    let alpha = sum(3);
+    let alpha = pixels.iter().map(|p| u32::from(p[3])).sum::<u32>();
     if alpha == 0 {
         return [0; 4];
     }

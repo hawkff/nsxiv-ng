@@ -31,23 +31,7 @@ helpers=
 # for, as one still shutting down takes the socket of the next run's server on its display
 trap '[ -z "$viewer" ] || kill "$viewer" 2>/dev/null || true; [ -z "$helpers" ] || kill $helpers 2>/dev/null || true; [ -z "$xvfb" ] || { kill "$xvfb" 2>/dev/null; wait "$xvfb"; } || true; rm -rf "$pics"' EXIT
 trap 'exit 1' HUP INT TERM
-# whether process $1 runs: neither gone nor ended and waiting to be reaped
-running() {
-    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$state" ] && [ "$state" != Z ]
-}
-# waits $2 seconds at most for process $1 to end; its exit status goes in $status
-ended() {
-    for _ in $(seq $(($2 * 10))); do
-        if ! running "$1"; then
-            status=0
-            wait "$1" || status=$?
-            return 0
-        fi
-        sleep 0.1
-    done
-    return 1
-}
+. "$(dirname "$0")/lib/run.sh"
 fail() {
     echo "x11 $mode: $1" >&2
     [ ! -s "$pics/stderr" ] || sed 's/^/  viewer: /' "$pics/stderr" >&2
@@ -65,23 +49,8 @@ extensions=
 [ "$mode" = plain ] && extensions="-extension MIT-SHM"
 screen=1280x800
 [ "$mode" = monitors ] && screen=2720x1080
-# a display of its own, on a number the server picks
 # $extensions unquoted, as the flag and its name are two words
-Xvfb -displayfd 3 -screen 0 "${screen}x24" -nolisten tcp $extensions 3>"$pics/display" 2>"$pics/xvfb.log" &
-xvfb=$!
-for _ in $(seq 100); do
-    [ -s "$pics/display" ] && break
-    sleep 0.1
-done
-[ -s "$pics/display" ] || fail "Xvfb did not start: $(cat "$pics/xvfb.log")"
-DISPLAY=:$(cat "$pics/display")
-export DISPLAY
-unset WAYLAND_DISPLAY
-for _ in $(seq 100); do
-    xdotool getdisplaygeometry >/dev/null 2>&1 && break
-    sleep 0.1
-done
-xdotool getdisplaygeometry >/dev/null 2>&1 || fail "$DISPLAY takes no connection"
+start_xvfb "$screen" $extensions
 # the root's children as they are made, resized, mapped and framed, to see the size the window
 # maps at; a property set on the root shows in the log once xev has the root's events
 xev -root -event substructure -event property >"$pics/events" 2>&1 &
