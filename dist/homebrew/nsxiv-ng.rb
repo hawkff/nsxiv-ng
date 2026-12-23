@@ -3,8 +3,8 @@
 class NsxivNg < Formula
   desc "Keyboard-driven image viewer with nsxiv's keys"
   homepage "https://github.com/hawkff/nsxiv-ng"
-  url "https://github.com/hawkff/nsxiv-ng/archive/refs/tags/v0.0.2.tar.gz"
-  sha256 "e7ef2a8df80df3e1a2f524a9a2209feba5df3517678e0b23fe44ef8bb367ebe0"
+  url "https://github.com/hawkff/nsxiv-ng/archive/refs/tags/v0.0.3.tar.gz"
+  sha256 "312c4adc480ca3a260a7e5637935a2cd41d24f265d37e4f36fb1344d2033734a"
   license "MIT"
   head "https://github.com/hawkff/nsxiv-ng.git", branch: "main"
 
